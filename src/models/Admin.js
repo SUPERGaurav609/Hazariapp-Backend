@@ -1,0 +1,13 @@
+﻿const { Schema, model } = require('mongoose');
+
+const AdminSchema = new Schema({
+  email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  displayName: { type: String, default: 'System Admin' },
+  passwordHash: { type: String, required: true, select: false },
+  isActive: { type: Boolean, default: true },
+  createdAt: { type: Number, default: Date.now },
+  updatedAt: { type: Number, default: Date.now },
+  lastLoginAt: { type: Number, default: 0 },
+}, { collection: 'admins', versionKey: false });
+
+module.exports = model('Admin', AdminSchema);
