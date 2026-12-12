@@ -138,6 +138,27 @@ async function verifyAnyAuthToken(token) {
   // 1. App JWT (Contractor or Worker session token)
   const appPayload = verifyAppToken(token);
   if (appPayload) {
+    const workerAssignments = Array.isArray(appPayload.workerAssignments)
+      ? appPayload.workerAssignments
+          .map((assignment) => ({
+            tenantId: String(assignment?.tenantId || '').trim(),
+            workerId: Number(assignment?.workerId),
+            defaultSiteId: Number(assignment?.defaultSiteId) || null,
+          }))
+          .filter((assignment) => assignment.tenantId && Number.isFinite(assignment.workerId) && assignment.workerId > 0)
+      : [];
+    if (
+      appPayload.role === 'WORKER' &&
+      workerAssignments.length === 0 &&
+      appPayload.tenantId &&
+      Number(appPayload.workerId) > 0
+    ) {
+      workerAssignments.push({
+        tenantId: String(appPayload.tenantId),
+        workerId: Number(appPayload.workerId),
+        defaultSiteId: null,
+      });
+    }
     return {
       authType: 'app_jwt',
       role: appPayload.role,
@@ -147,6 +168,7 @@ async function verifyAnyAuthToken(token) {
       workerId: appPayload.workerId ?? null,
       cleanPhone: appPayload.cleanPhone || '',
       cleanEmail: appPayload.cleanEmail || '',
+      workerAssignments,
       isAdmin: appPayload.role === 'ADMIN',
     };
   }

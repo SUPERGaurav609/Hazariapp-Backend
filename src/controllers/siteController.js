@@ -1,4 +1,6 @@
 const Site = require('../models/Site');
+const Worker = require('../models/Worker');
+const Attendance = require('../models/Attendance');
 const { hasTenantAccess } = require('../middleware/requireAppAuth');
 
 exports.listSites = async (req, res) => {
@@ -16,6 +18,43 @@ exports.listSites = async (req, res) => {
       const ids = tenantIds.split(',').map((id) => id.trim()).filter(Boolean);
       if (ids.length) query.tenantId = { $in: ids };
     } else if (tenantId) query.tenantId = tenantId;
+    if (req.auth.role === 'WORKER') {
+      const requestedTenants = tenantIds
+        ? new Set(tenantIds.split(',').map((id) => id.trim()).filter(Boolean))
+        : tenantId ? new Set([tenantId]) : new Set();
+      const assignments = (req.auth.workerAssignments || []).filter((assignment) =>
+        requestedTenants.has(assignment.tenantId)
+      );
+      if (!assignments.length) return res.json([]);
+
+      const workerIdentity = assignments.map(({ tenantId: assignedTenantId, workerId }) => ({
+        tenantId: assignedTenantId,
+        id: workerId,
+      }));
+      const attendanceIdentity = assignments.map(({ tenantId: assignedTenantId, workerId }) => ({
+        tenantId: assignedTenantId,
+        workerId,
+      }));
+      const [workers, attendances] = await Promise.all([
+        Worker.find({ $or: workerIdentity }, { tenantId: 1, defaultSiteId: 1, _id: 0 }).lean(),
+        Attendance.find({ $or: attendanceIdentity }, { tenantId: 1, siteId: 1, _id: 0 }).lean(),
+      ]);
+      const siteIdsByTenant = new Map();
+      const addSite = (sourceTenantId, rawSiteId) => {
+        const id = Number(rawSiteId);
+        if (!sourceTenantId || !Number.isFinite(id) || id <= 0) return;
+        if (!siteIdsByTenant.has(sourceTenantId)) siteIdsByTenant.set(sourceTenantId, new Set());
+        siteIdsByTenant.get(sourceTenantId).add(id);
+      };
+      for (const worker of workers) addSite(worker.tenantId, worker.defaultSiteId);
+      for (const attendance of attendances) addSite(attendance.tenantId, attendance.siteId);
+      const allowedSites = [...siteIdsByTenant.entries()].map(([assignedTenantId, ids]) => ({
+        tenantId: assignedTenantId,
+        id: { $in: [...ids] },
+      }));
+      if (!allowedSites.length) return res.json([]);
+      query.$or = allowedSites;
+    }
     const sites = await Site.find(query, { _id: 0, _backupKey: 0 }).sort({ id: 1 });
     res.json(sites);
   } catch (error) {

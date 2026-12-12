@@ -19,8 +19,16 @@ exports.listWorkers = async (req, res) => {
       const ids = tenantIds.split(',').map((id) => id.trim()).filter(Boolean);
       if (ids.length) query.tenantId = { $in: ids };
     } else if (tenantId) query.tenantId = tenantId;
-    if (req.auth.role === 'WORKER' && req.auth.workerId != null) {
-      query.id = Number(req.auth.workerId);
+    if (req.auth.role === 'WORKER') {
+      const assignments = (req.auth.workerAssignments || []).filter((assignment) =>
+        (!tenantId || assignment.tenantId === tenantId) &&
+        (!tenantIds || tenantIds.split(',').map((id) => id.trim()).includes(assignment.tenantId))
+      );
+      if (!assignments.length) return res.json([]);
+      query.$or = assignments.map(({ tenantId: assignedTenantId, workerId: assignedWorkerId }) => ({
+        tenantId: assignedTenantId,
+        id: assignedWorkerId,
+      }));
     }
     if (!includeDeleted || includeDeleted === 'false') {
       query.isDeleted = { $in: [false, 0, null] };
@@ -34,6 +42,9 @@ exports.listWorkers = async (req, res) => {
 
 exports.findWorker = async (req, res) => {
   try {
+    if (req.auth.role === 'WORKER') {
+      return res.status(403).json({ error: 'Worker accounts cannot search other workers' });
+    }
     const { phone, tenantId } = req.query;
     if (!phone) return res.status(400).json({ error: 'phone required' });
     const targetTenant = tenantId || req.auth.tenantId;
@@ -54,14 +65,29 @@ exports.loginWorker = async (req, res) => {
   try {
     const { phone, pin, tenantId } = req.body;
     if (!phone || !pin) return res.status(400).json({ error: 'phone and pin required' });
+    const cleanPhone = phone10(phone);
+    if (cleanPhone.length !== 10 || String(pin).trim().length < 4) {
+      return res.status(400).json({ error: 'A valid phone and PIN are required' });
+    }
     const query = {
-      cleanPhone: phone10(phone),
+      cleanPhone,
       hasLoginAccess: { $in: [true, 1, 'true'] },
       isDeleted: { $in: [false, 0, null] },
     };
     if (tenantId) query.tenantId = tenantId;
-    const worker = await Worker.findOne(query);
-    if (!worker || String(worker.loginPin || '').trim() !== String(pin).trim()) {
+    const candidates = await Worker.find(query).sort({ tenantId: 1, id: 1 }).limit(200);
+    const assignments = candidates
+      .filter((candidate) => String(candidate.loginPin || '').trim() === String(pin).trim())
+      .map((candidate) => ({
+        tenantId: String(candidate.tenantId || ''),
+        workerId: Number(candidate.id),
+        defaultSiteId: Number(candidate.defaultSiteId) || null,
+      }))
+      .filter((assignment) => assignment.tenantId && Number.isFinite(assignment.workerId) && assignment.workerId > 0);
+    const worker = candidates.find((candidate) =>
+      String(candidate.loginPin || '').trim() === String(pin).trim()
+    );
+    if (!worker || !assignments.length) {
       return res.status(401).json({ error: 'Invalid worker credentials' });
     }
     const safeWorker = worker.toObject();
@@ -75,9 +101,10 @@ exports.loginWorker = async (req, res) => {
       tenantId: safeWorker.tenantId || '',
       ownerUid: safeWorker.ownerUid || '',
       workerId: safeWorker.id,
-      cleanPhone: safeWorker.cleanPhone || phone10(phone),
+      cleanPhone,
+      workerAssignments: assignments,
     });
-    res.json({ ...safeWorker, ...(token ? { token } : {}) });
+    res.json({ ...safeWorker, workerAssignments: assignments, ...(token ? { token } : {}) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

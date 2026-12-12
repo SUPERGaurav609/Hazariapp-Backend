@@ -125,9 +125,22 @@ async function verifyPlaySubscription({ productId, purchaseToken }) {
   if (v2Res.statusCode === 200 && v2Res.data) {
     const state = String(v2Res.data.subscriptionState || '');
     const lineItems = Array.isArray(v2Res.data.lineItems) ? v2Res.data.lineItems : [];
-    const matchingItem = lineItems.find((item) => item.productId === productId) || lineItems[0];
+    const matchingItem = lineItems.find((item) => item.productId === productId);
+    if (!matchingItem) {
+      return {
+        configured: true,
+        verified: false,
+        error: 'The verified purchase does not contain the requested subscription product',
+      };
+    }
     const expiryIso = matchingItem?.expiryTime;
     const expiryMs = expiryIso ? Date.parse(expiryIso) : 0;
+    const basePlanId = String(matchingItem?.offerDetails?.basePlanId || '').trim().toLowerCase();
+    const billing = basePlanId === 'annual' || basePlanId === 'yearly' || basePlanId === 'year'
+      ? 'ANNUAL'
+      : basePlanId === 'monthly' || basePlanId === 'month'
+        ? 'MONTHLY'
+        : null;
     const isActive =
       (state === 'SUBSCRIPTION_STATE_ACTIVE' || state === 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD') &&
       expiryMs > Date.now();
@@ -140,11 +153,21 @@ async function verifyPlaySubscription({ productId, purchaseToken }) {
       };
     }
 
+    if (!billing) {
+      return {
+        configured: true,
+        verified: false,
+        error: `Unsupported or missing subscription base plan: ${basePlanId || 'unknown'}`,
+      };
+    }
+
     return {
       configured: true,
       verified: true,
       expiryMs,
-      productId: matchingItem?.productId || productId,
+      productId: matchingItem.productId,
+      basePlanId,
+      billing,
       state,
     };
   }

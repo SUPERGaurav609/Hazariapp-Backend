@@ -1,4 +1,5 @@
 const User = require('../models/User');
+const Worker = require('../models/Worker');
 const { verifyAnyAuthToken } = require('../utils/appAuth');
 
 async function resolveAuthContext(req) {
@@ -21,6 +22,22 @@ async function resolveAuthContext(req) {
     } else {
       auth.allowedTenants = new Set([auth.tenantId, auth.ownerUid].filter(Boolean));
     }
+  } else if (auth.role === 'WORKER') {
+    const workerAssignments = auth.workerAssignments || [];
+    if (!auth.cleanPhone || workerAssignments.length === 0) return null;
+    const activeRows = await Worker.find({
+      cleanPhone: auth.cleanPhone,
+      hasLoginAccess: { $in: [true, 1, 'true'] },
+      isDeleted: { $in: [false, 0, null] },
+      $or: workerAssignments.map(({ tenantId, workerId }) => ({ tenantId, id: workerId })),
+    }, { _id: 0, tenantId: 1, id: 1, defaultSiteId: 1 }).lean();
+    auth.workerAssignments = activeRows.map((worker) => ({
+      tenantId: String(worker.tenantId || ''),
+      workerId: Number(worker.id),
+      defaultSiteId: Number(worker.defaultSiteId) || null,
+    }));
+    if (!auth.workerAssignments.length) return null;
+    auth.allowedTenants = new Set(auth.workerAssignments.map((assignment) => assignment.tenantId));
   } else {
     auth.allowedTenants = new Set([auth.tenantId, auth.ownerUid].filter(Boolean));
   }
@@ -57,6 +74,7 @@ function requireContractorOrAdmin(req, res, next) {
 
 function hasTenantAccess(auth, { tenantId, ownerUid, tenantIds } = {}) {
   if (!auth) return false;
+  if (auth.role === 'WORKER' && ownerUid) return false;
   if (auth.isAdmin) return true;
   const allowed = auth.allowedTenants || new Set([auth.tenantId, auth.ownerUid].filter(Boolean));
   if (allowed.size === 0) return false;

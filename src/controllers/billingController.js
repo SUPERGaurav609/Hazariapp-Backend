@@ -19,7 +19,7 @@ function resolvePlanFromProductId(productId) {
 
 exports.verifyPurchase = async (req, res) => {
   try {
-    const { tenantId, productId, purchaseToken, billing } = req.body || {};
+    const { tenantId, productId, purchaseToken } = req.body || {};
     if (!tenantId || !productId || !purchaseToken) {
       return res.status(400).json({
         verified: false,
@@ -63,15 +63,25 @@ exports.verifyPurchase = async (req, res) => {
       return res.status(400).json({ verified: false, error: result.error || 'Purchase verification failed' });
     }
 
-    const normalizedBilling =
-      String(billing || '').toUpperCase() === 'ANNUAL' ||
-      String(productId).toLowerCase().includes('annual') ||
-      String(productId).toLowerCase().includes('year')
+    // Only trust the cycle returned by Google Play, or an explicit cycle in a
+    // legacy product ID. The client-submitted billing value is not authoritative.
+    const lowerProductId = String(productId).toLowerCase();
+    const normalizedBilling = result.billing || (
+      lowerProductId.includes('annual') || lowerProductId.includes('year')
         ? 'ANNUAL'
-        : 'MONTHLY';
+        : lowerProductId.includes('monthly') || lowerProductId.includes('month')
+          ? 'MONTHLY'
+          : null
+    );
+    if (!normalizedBilling) {
+      return res.status(502).json({
+        verified: false,
+        error: 'Google Play verified the purchase but did not return a recognizable base plan',
+      });
+    }
 
     const expiryMs = Number(result.expiryMs || 0);
-    await User.updateOne(
+    const updateResult = await User.updateOne(
       { tenantId, role: 'CONTRACTOR' },
       {
         $set: {
@@ -83,6 +93,12 @@ exports.verifyPurchase = async (req, res) => {
         },
       },
     );
+    if (updateResult.matchedCount === 0) {
+      return res.status(404).json({
+        verified: false,
+        error: 'No contractor account was found for this subscription',
+      });
+    }
 
     return res.json({
       verified: true,

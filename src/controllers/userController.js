@@ -17,6 +17,9 @@ function buildUserToken(user) {
 
 exports.findContractor = async (req, res) => {
   try {
+    if (req.auth.role === 'WORKER') {
+      return res.status(403).json({ error: 'Worker accounts cannot search contractor accounts' });
+    }
     const { phone, email } = req.query;
     const query = { role: 'CONTRACTOR' };
     if (email) query.cleanEmail = email.trim().toLowerCase();
@@ -35,6 +38,9 @@ exports.findContractor = async (req, res) => {
 
 exports.listUsers = async (req, res) => {
   try {
+    if (req.auth.role === 'WORKER') {
+      return res.status(403).json({ error: 'Worker accounts cannot list user accounts' });
+    }
     const { tenantId, tenantIds, ownerUid, role } = req.query;
     if (!hasTenantAccess(req.auth, { tenantId, tenantIds, ownerUid })) {
       return res.status(403).json({ error: 'Access denied for this tenant' });
@@ -58,6 +64,9 @@ exports.listUsers = async (req, res) => {
 
 exports.syncUser = async (req, res) => {
   try {
+    if (req.auth?.role === 'WORKER') {
+      return res.status(403).json({ error: 'Worker accounts cannot create or update user accounts' });
+    }
     const data = req.body;
     if (!data.tenantId) return res.status(400).json({ error: 'tenantId required' });
     const role = data.role || 'CONTRACTOR';
