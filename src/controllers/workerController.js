@@ -1,16 +1,27 @@
 const Worker = require('../models/Worker');
+const { signAppToken } = require('../utils/appAuth');
+const { hasTenantAccess } = require('../middleware/requireAppAuth');
 
 const phone10 = (value) => String(value || '').replace(/\D/g, '').slice(-10);
 
 exports.listWorkers = async (req, res) => {
   try {
     const { ownerUid, tenantId, tenantIds, includeDeleted } = req.query;
+    if (!hasTenantAccess(req.auth, { ownerUid, tenantId, tenantIds })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
+    }
+    if (!req.auth.isAdmin && !ownerUid && !tenantId && !tenantIds) {
+      return res.status(403).json({ error: 'Tenant filter required' });
+    }
     const query = {};
     if (ownerUid) query.ownerUid = ownerUid;
     else if (tenantIds) {
       const ids = tenantIds.split(',').map((id) => id.trim()).filter(Boolean);
       if (ids.length) query.tenantId = { $in: ids };
     } else if (tenantId) query.tenantId = tenantId;
+    if (req.auth.role === 'WORKER' && req.auth.workerId != null) {
+      query.id = Number(req.auth.workerId);
+    }
     if (!includeDeleted || includeDeleted === 'false') {
       query.isDeleted = { $in: [false, 0, null] };
     }
@@ -25,8 +36,12 @@ exports.findWorker = async (req, res) => {
   try {
     const { phone, tenantId } = req.query;
     if (!phone) return res.status(400).json({ error: 'phone required' });
+    const targetTenant = tenantId || req.auth.tenantId;
+    if (!hasTenantAccess(req.auth, { tenantId: targetTenant })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
+    }
     const query = { cleanPhone: phone10(phone) };
-    if (tenantId) query.tenantId = tenantId;
+    if (targetTenant) query.tenantId = targetTenant;
     const worker = await Worker.findOne(query, { _id: 0, _backupKey: 0 });
     if (!worker) return res.status(404).json({ error: 'not found' });
     res.json(worker);
@@ -54,7 +69,15 @@ exports.loginWorker = async (req, res) => {
     delete safeWorker._backupKey;
     delete safeWorker.__v;
     delete safeWorker.loginPin;
-    res.json(safeWorker);
+    const token = signAppToken({
+      sub: `worker_${safeWorker.id}_${safeWorker.tenantId || ''}`,
+      role: 'WORKER',
+      tenantId: safeWorker.tenantId || '',
+      ownerUid: safeWorker.ownerUid || '',
+      workerId: safeWorker.id,
+      cleanPhone: safeWorker.cleanPhone || phone10(phone),
+    });
+    res.json({ ...safeWorker, ...(token ? { token } : {}) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -65,6 +88,9 @@ exports.syncWorker = async (req, res) => {
     const data = req.body;
     if (!data.tenantId || !data.id) {
       return res.status(400).json({ error: 'tenantId and id required' });
+    }
+    if (!hasTenantAccess(req.auth, { tenantId: data.tenantId, ownerUid: data.ownerUid })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
     }
     const remoteId = Number(data.id);
     const cleanPhone = phone10(data.cleanPhone || data.phone);
@@ -115,6 +141,9 @@ exports.syncWorker = async (req, res) => {
 exports.softDeleteWorker = async (req, res) => {
   try {
     const { tenantId, cleanPhone } = req.body;
+    if (!hasTenantAccess(req.auth, { tenantId })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
+    }
     const query = { id: Number(req.params.id), tenantId };
     if (cleanPhone) query.cleanPhone = phone10(cleanPhone);
     await Worker.updateMany(query, { $set: { isDeleted: true, updatedAt: Date.now() } });
@@ -127,6 +156,9 @@ exports.softDeleteWorker = async (req, res) => {
 exports.restoreWorker = async (req, res) => {
   try {
     const { tenantId, cleanPhone } = req.body;
+    if (!hasTenantAccess(req.auth, { tenantId })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
+    }
     const query = { id: Number(req.params.id), tenantId };
     if (cleanPhone) query.cleanPhone = phone10(cleanPhone);
     await Worker.updateMany(query, { $set: { isDeleted: false, updatedAt: Date.now() } });

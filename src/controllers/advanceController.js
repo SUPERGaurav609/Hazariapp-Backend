@@ -1,17 +1,28 @@
 const Advance = require('../models/Advance');
+const { hasTenantAccess } = require('../middleware/requireAppAuth');
 
 const phone10 = (value) => String(value || '').replace(/\D/g, '').slice(-10);
 
 exports.listAdvances = async (req, res) => {
   try {
     const { ownerUid, tenantId, tenantIds, workerId } = req.query;
+    if (!hasTenantAccess(req.auth, { ownerUid, tenantId, tenantIds })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
+    }
+    if (!req.auth.isAdmin && !ownerUid && !tenantId && !tenantIds) {
+      return res.status(403).json({ error: 'Tenant filter required' });
+    }
     const query = {};
     if (ownerUid) query.ownerUid = ownerUid;
     else if (tenantIds) {
       const ids = tenantIds.split(',').map((id) => id.trim()).filter(Boolean);
       if (ids.length) query.tenantId = { $in: ids };
     } else if (tenantId) query.tenantId = tenantId;
-    if (workerId) query.workerId = Number(workerId);
+    if (req.auth.role === 'WORKER' && req.auth.workerId != null) {
+      query.workerId = Number(req.auth.workerId);
+    } else if (workerId) {
+      query.workerId = Number(workerId);
+    }
     const advances = await Advance.find(query, { _id: 0, _backupKey: 0 }).sort({ date: -1 });
     res.json(advances);
   } catch (error) {
@@ -24,6 +35,9 @@ exports.syncAdvance = async (req, res) => {
     const data = req.body;
     if (!data.tenantId || !data.id) {
       return res.status(400).json({ error: 'tenantId and id required' });
+    }
+    if (!hasTenantAccess(req.auth, { tenantId: data.tenantId, ownerUid: data.ownerUid })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
     }
     const cleanPhone = phone10(data.cleanPhone || data.phone);
     const identity = cleanPhone
@@ -62,6 +76,9 @@ exports.syncAdvance = async (req, res) => {
 
 exports.deleteAdvance = async (req, res) => {
   try {
+    if (!hasTenantAccess(req.auth, { tenantId: req.params.tenantId })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
+    }
     const cleanPhone = phone10(req.query.phone);
     const query = { tenantId: req.params.tenantId };
     if (cleanPhone.length === 10 && req.query.date && req.query.amount !== undefined) {

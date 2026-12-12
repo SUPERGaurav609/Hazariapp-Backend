@@ -1,17 +1,28 @@
 const Attendance = require('../models/Attendance');
+const { hasTenantAccess } = require('../middleware/requireAppAuth');
 
 const phone10 = (value) => String(value || '').replace(/\D/g, '').slice(-10);
 
 exports.listAttendances = async (req, res) => {
   try {
     const { ownerUid, tenantId, tenantIds, workerId } = req.query;
+    if (!hasTenantAccess(req.auth, { ownerUid, tenantId, tenantIds })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
+    }
+    if (!req.auth.isAdmin && !ownerUid && !tenantId && !tenantIds) {
+      return res.status(403).json({ error: 'Tenant filter required' });
+    }
     const query = {};
     if (ownerUid) query.ownerUid = ownerUid;
     else if (tenantIds) {
       const ids = tenantIds.split(',').map((id) => id.trim()).filter(Boolean);
       if (ids.length) query.tenantId = { $in: ids };
     } else if (tenantId) query.tenantId = tenantId;
-    if (workerId) query.workerId = Number(workerId);
+    if (req.auth.role === 'WORKER' && req.auth.workerId != null) {
+      query.workerId = Number(req.auth.workerId);
+    } else if (workerId) {
+      query.workerId = Number(workerId);
+    }
     const attendances = await Attendance.find(query, { _id: 0, _backupKey: 0 })
       .sort({ date: -1 });
     res.json(attendances);
@@ -25,6 +36,9 @@ exports.syncAttendance = async (req, res) => {
     const data = req.body;
     if (!data.tenantId || !data.workerId || !data.date) {
       return res.status(400).json({ error: 'tenantId, workerId, date required' });
+    }
+    if (!hasTenantAccess(req.auth, { tenantId: data.tenantId, ownerUid: data.ownerUid })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
     }
     const cleanPhone = phone10(data.cleanPhone || data.phone);
     const identity = cleanPhone
@@ -65,6 +79,9 @@ exports.syncAttendance = async (req, res) => {
 
 exports.deleteAttendance = async (req, res) => {
   try {
+    if (!hasTenantAccess(req.auth, { tenantId: req.params.tenantId })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
+    }
     const query = { tenantId: req.params.tenantId, date: req.params.date };
     const cleanPhone = phone10(req.query.phone);
     if (cleanPhone.length === 10) {

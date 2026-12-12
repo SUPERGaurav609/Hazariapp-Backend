@@ -1,5 +1,7 @@
 const router = require('express').Router();
 const { Plan, ensureDefaultPlans } = require('../models/Plan');
+const billingController = require('../controllers/billingController');
+const { requireAppAuth, requireContractorOrAdmin } = require('../middleware/requireAppAuth');
 
 router.get('/', async (_req, res) => {
   try {
@@ -13,6 +15,8 @@ router.get('/', async (_req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
+
+router.post('/verify-purchase', requireAppAuth, requireContractorOrAdmin, billingController.verifyPurchase);
 
 module.exports = router;
 

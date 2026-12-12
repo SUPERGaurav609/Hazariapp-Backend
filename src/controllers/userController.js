@@ -1,6 +1,19 @@
 const User = require('../models/User');
+const { signAppToken } = require('../utils/appAuth');
+const { hasTenantAccess } = require('../middleware/requireAppAuth');
 
 const phone10 = (value) => String(value || '').replace(/\D/g, '').slice(-10);
+
+function buildUserToken(user) {
+  return signAppToken({
+    sub: String(user.id || user.ownerUid || user.tenantId),
+    role: user.role || 'CONTRACTOR',
+    tenantId: user.tenantId || '',
+    ownerUid: user.ownerUid || '',
+    cleanPhone: user.cleanPhone || '',
+    cleanEmail: user.cleanEmail || '',
+  });
+}
 
 exports.findContractor = async (req, res) => {
   try {
@@ -9,8 +22,11 @@ exports.findContractor = async (req, res) => {
     if (email) query.cleanEmail = email.trim().toLowerCase();
     else if (phone) query.cleanPhone = phone10(phone);
     else return res.status(400).json({ error: 'phone or email required' });
-    const user = await User.findOne(query, { _id: 0, _backupKey: 0 });
+    const user = await User.findOne(query, { _id: 0, _backupKey: 0 }).lean();
     if (!user) return res.status(404).json({ error: 'not found' });
+    if (!hasTenantAccess(req.auth, { tenantId: user.tenantId, ownerUid: user.ownerUid })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
+    }
     res.json(user);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -20,6 +36,12 @@ exports.findContractor = async (req, res) => {
 exports.listUsers = async (req, res) => {
   try {
     const { tenantId, tenantIds, ownerUid, role } = req.query;
+    if (!hasTenantAccess(req.auth, { tenantId, tenantIds, ownerUid })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
+    }
+    if (!req.auth.isAdmin && !tenantId && !tenantIds && !ownerUid) {
+      return res.status(403).json({ error: 'Tenant filter required' });
+    }
     const query = {};
     if (ownerUid) query.ownerUid = ownerUid;
     else if (tenantIds) {
@@ -61,13 +83,25 @@ exports.syncUser = async (req, res) => {
     delete update._backupKey;
     const existing = await User.findOne(identity);
     if (existing) {
+      if (!req.auth) {
+        return res.status(401).json({ error: 'Authentication required to update user' });
+      }
+      if (!hasTenantAccess(req.auth, { tenantId: existing.tenantId, ownerUid: existing.ownerUid })) {
+        return res.status(403).json({ error: 'Access denied for this tenant' });
+      }
       delete update.id;
       await User.updateOne({ _id: existing._id }, { $set: update });
+      const token = buildUserToken({ ...existing.toObject(), ...update });
       return res.json({
         success: true,
         id: existing.id,
         docId: existing._backupKey || docId,
+        ...(token ? { token } : {}),
       });
+    }
+
+    if (req.auth && !hasTenantAccess(req.auth, { tenantId: data.tenantId, ownerUid: data.ownerUid })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
     }
 
     const requestedId = Number(data.id);
@@ -81,7 +115,8 @@ exports.syncUser = async (req, res) => {
       update.id = data.id;
     }
     const saved = await User.create({ ...update, _backupKey: docId });
-    res.json({ success: true, id: saved.id, docId });
+    const token = buildUserToken(saved);
+    res.json({ success: true, id: saved.id, docId, ...(token ? { token } : {}) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -97,9 +132,10 @@ exports.loginContractor = async (req, res) => {
     const query = { role: 'CONTRACTOR', passwordHash };
     if (clean.includes('@')) query.cleanEmail = clean.toLowerCase();
     else query.cleanPhone = phone10(clean);
-    const user = await User.findOne(query, { _id: 0, _backupKey: 0 });
+    const user = await User.findOne(query, { _id: 0, _backupKey: 0 }).lean();
     if (!user) return res.status(401).json({ error: 'Invalid credentials' });
-    res.json(user);
+    const token = buildUserToken(user);
+    res.json({ ...user, ...(token ? { token } : {}) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

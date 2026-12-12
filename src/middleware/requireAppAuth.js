@@ -1,0 +1,80 @@
+const User = require('../models/User');
+const { verifyAnyAuthToken } = require('../utils/appAuth');
+
+async function resolveAuthContext(req) {
+  const match = String(req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
+  if (!match) return null;
+  const auth = await verifyAnyAuthToken(match[1]);
+  if (!auth) return null;
+
+  // For Firebase users, also resolve their stored tenantId/ownerUid from MongoDB if present
+  if (auth.authType === 'firebase' && auth.sub) {
+    const query = { role: 'CONTRACTOR', $or: [{ ownerUid: auth.sub }, { tenantId: `tenant_${auth.sub}` }] };
+    if (auth.cleanEmail) query.$or.push({ cleanEmail: auth.cleanEmail });
+    const dbUser = await User.findOne(query).select({ tenantId: 1, ownerUid: 1 }).lean();
+    if (dbUser) {
+      auth.allowedTenants = new Set(
+        [auth.tenantId, auth.ownerUid, dbUser.tenantId, dbUser.ownerUid].filter(Boolean),
+      );
+      if (dbUser.tenantId) auth.tenantId = dbUser.tenantId;
+      if (dbUser.ownerUid) auth.ownerUid = dbUser.ownerUid;
+    } else {
+      auth.allowedTenants = new Set([auth.tenantId, auth.ownerUid].filter(Boolean));
+    }
+  } else {
+    auth.allowedTenants = new Set([auth.tenantId, auth.ownerUid].filter(Boolean));
+  }
+  return auth;
+}
+
+async function requireAppAuth(req, res, next) {
+  try {
+    const auth = await resolveAuthContext(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    req.auth = auth;
+    return next();
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+}
+
+async function optionalAppAuth(req, _res, next) {
+  try {
+    req.auth = await resolveAuthContext(req);
+  } catch {
+    req.auth = null;
+  }
+  return next();
+}
+
+function requireContractorOrAdmin(req, res, next) {
+  if (!req.auth) return res.status(401).json({ error: 'Authentication required' });
+  if (req.auth.isAdmin || req.auth.role === 'CONTRACTOR') return next();
+  return res.status(403).json({ error: 'Contractor access required' });
+}
+
+function hasTenantAccess(auth, { tenantId, ownerUid, tenantIds } = {}) {
+  if (!auth) return false;
+  if (auth.isAdmin) return true;
+  const allowed = auth.allowedTenants || new Set([auth.tenantId, auth.ownerUid].filter(Boolean));
+  if (allowed.size === 0) return false;
+
+  if (tenantId && !allowed.has(String(tenantId))) return false;
+  if (ownerUid && !allowed.has(String(ownerUid))) return false;
+  if (tenantIds) {
+    const list = Array.isArray(tenantIds)
+      ? tenantIds
+      : String(tenantIds).split(',').map((s) => s.trim()).filter(Boolean);
+    if (list.some((id) => !allowed.has(id))) return false;
+  }
+  return true;
+}
+
+module.exports = {
+  requireAppAuth,
+  optionalAppAuth,
+  requireContractorOrAdmin,
+  hasTenantAccess,
+};

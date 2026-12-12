@@ -1,8 +1,15 @@
 const Site = require('../models/Site');
+const { hasTenantAccess } = require('../middleware/requireAppAuth');
 
 exports.listSites = async (req, res) => {
   try {
     const { ownerUid, tenantId, tenantIds } = req.query;
+    if (!hasTenantAccess(req.auth, { ownerUid, tenantId, tenantIds })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
+    }
+    if (!req.auth.isAdmin && !ownerUid && !tenantId && !tenantIds) {
+      return res.status(403).json({ error: 'Tenant filter required' });
+    }
     const query = {};
     if (ownerUid) query.ownerUid = ownerUid;
     else if (tenantIds) {
@@ -21,6 +28,9 @@ exports.syncSite = async (req, res) => {
     const data = req.body;
     if (!data.tenantId || !data.id) {
       return res.status(400).json({ error: 'tenantId and id required' });
+    }
+    if (!hasTenantAccess(req.auth, { tenantId: data.tenantId, ownerUid: data.ownerUid })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
     }
     const remoteId = Number(data.id);
     const identity = { tenantId: data.tenantId, id: remoteId };
@@ -56,6 +66,9 @@ exports.syncSite = async (req, res) => {
 
 exports.deleteSite = async (req, res) => {
   try {
+    if (!hasTenantAccess(req.auth, { tenantId: req.params.tenantId })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
+    }
     const query = { tenantId: req.params.tenantId, id: Number(req.params.id) };
     if (req.query.name) query.name = req.query.name;
     await Site.deleteMany(query);
