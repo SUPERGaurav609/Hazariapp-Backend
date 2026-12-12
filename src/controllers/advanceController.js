@@ -1,8 +1,6 @@
 const Advance = require('../models/Advance');
 const { hasTenantAccess } = require('../middleware/requireAppAuth');
 
-const phone10 = (value) => String(value || '').replace(/\D/g, '').slice(-10);
-
 exports.listAdvances = async (req, res) => {
   try {
     const { ownerUid, tenantId, tenantIds, workerId } = req.query;
@@ -43,41 +41,41 @@ exports.listAdvances = async (req, res) => {
 exports.syncAdvance = async (req, res) => {
   try {
     const data = req.body;
-    if (!data.tenantId || !data.id) {
-      return res.status(400).json({ error: 'tenantId and id required' });
+    const tenantId = String(data.tenantId || '').trim();
+    const id = Number(data.id);
+    const workerId = Number(data.workerId);
+    const amount = Number(data.amount);
+    const date = String(data.date || '').trim();
+    const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(`${date}T00:00:00.000Z`) : null;
+    if (!tenantId || !Number.isInteger(id) || id <= 0 ||
+        !Number.isInteger(workerId) || workerId <= 0 || !Number.isFinite(amount) || amount <= 0 ||
+        !parsedDate || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
+      return res.status(400).json({ error: 'Valid tenantId, id, workerId, positive amount and YYYY-MM-DD date required' });
     }
-    if (!hasTenantAccess(req.auth, { tenantId: data.tenantId, ownerUid: data.ownerUid })) {
+    if (!hasTenantAccess(req.auth, { tenantId, ownerUid: data.ownerUid })) {
       return res.status(403).json({ error: 'Access denied for this tenant' });
     }
-    const cleanPhone = phone10(data.cleanPhone || data.phone);
-    const identity = cleanPhone
-      ? { tenantId: data.tenantId, date: data.date, amount: Number(data.amount) }
-      : { tenantId: data.tenantId, id: Number(data.id) };
-    let existing = await Advance.findOne(identity);
-    if (cleanPhone) {
-      const candidates = await Advance.find(identity);
-      existing = candidates.find(
-        (row) => phone10(row.cleanPhone || row.phone) === cleanPhone,
-      ) || null;
-    }
+    const existing = (data.remoteRecordIdKnown === true || typeof data.remoteRecordIdKnown !== 'boolean')
+      ? await Advance.findOne({ tenantId, id })
+      : null;
 
-    const update = { ...data, updatedAt: Date.now() };
+    const update = { ...data, tenantId, id, workerId, amount, date, updatedAt: Date.now() };
     delete update._backupKey;
+    delete update.remoteRecordIdKnown;
     if (existing) {
       delete update.id;
-      delete update.workerId;
       await Advance.updateOne({ _id: existing._id }, { $set: update });
       return res.json({ success: true, id: existing.id });
     }
 
-    const requestedId = Number(data.id);
-    const idCollision = await Advance.findOne({ tenantId: data.tenantId, id: requestedId });
+    const idCollision = await Advance.findOne({ tenantId, id });
+    let recordId = id;
     if (idCollision) {
-      const latest = await Advance.findOne({ tenantId: data.tenantId })
+      const latest = await Advance.findOne({ tenantId })
         .sort({ id: -1 }).select({ id: 1 });
-      data.id = Number(latest?.id || 0) + 1;
+      recordId = Number(latest?.id || 0) + 1;
     }
-    const saved = await Advance.create({ ...update, id: Number(data.id) });
+    const saved = await Advance.create({ ...update, id: recordId });
     res.json({ success: true, id: saved.id });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -89,22 +87,9 @@ exports.deleteAdvance = async (req, res) => {
     if (!hasTenantAccess(req.auth, { tenantId: req.params.tenantId })) {
       return res.status(403).json({ error: 'Access denied for this tenant' });
     }
-    const cleanPhone = phone10(req.query.phone);
-    const query = { tenantId: req.params.tenantId };
-    if (cleanPhone.length === 10 && req.query.date && req.query.amount !== undefined) {
-      query.date = req.query.date;
-      query.amount = Number(req.query.amount);
-      const candidates = await Advance.find(query);
-      const matches = candidates.filter(
-        (row) => phone10(row.cleanPhone || row.phone) === cleanPhone,
-      );
-      if (matches.length) {
-        await Advance.deleteMany({ _id: { $in: matches.map((row) => row._id) } });
-      }
-    } else {
-      query.id = Number(req.params.id);
-      await Advance.deleteMany(query);
-    }
+    const query = { tenantId: req.params.tenantId, id: Number(req.params.id) };
+    const result = await Advance.deleteOne(query);
+    if (!result.deletedCount) return res.status(404).json({ error: 'Advance record not found' });
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: error.message });

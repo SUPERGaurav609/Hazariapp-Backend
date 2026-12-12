@@ -5,6 +5,9 @@ const requireAdmin = require('../middleware/requireAdmin');
 
 router.post('/auth/login', authController.login);
 router.use(requireAdmin);
+router.get('/profile', authController.profile);
+router.patch('/profile', authController.updateProfile);
+router.patch('/profile/password', authController.changePassword);
 router.get('/dashboard', controller.dashboard);
 router.get('/contractors', controller.contractors);
 router.get('/contractors/:tenantId/history', controller.contractorHistory);

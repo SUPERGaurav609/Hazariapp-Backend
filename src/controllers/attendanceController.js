@@ -44,22 +44,24 @@ exports.listAttendances = async (req, res) => {
 exports.syncAttendance = async (req, res) => {
   try {
     const data = req.body;
-    if (!data.tenantId || !data.workerId || !data.date) {
-      return res.status(400).json({ error: 'tenantId, workerId, date required' });
+    const tenantId = String(data.tenantId || '').trim();
+    const workerId = Number(data.workerId);
+    const siteId = Number(data.siteId);
+    const date = String(data.date || '').trim();
+    const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(`${date}T00:00:00.000Z`) : null;
+    if (!tenantId || !Number.isInteger(workerId) || workerId <= 0 ||
+        !Number.isInteger(siteId) || siteId <= 0 || !parsedDate ||
+        Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
+      return res.status(400).json({ error: 'Valid tenantId, workerId, siteId and YYYY-MM-DD date required' });
     }
-    if (!hasTenantAccess(req.auth, { tenantId: data.tenantId, ownerUid: data.ownerUid })) {
+    if (!hasTenantAccess(req.auth, { tenantId, ownerUid: data.ownerUid })) {
       return res.status(403).json({ error: 'Access denied for this tenant' });
     }
     const cleanPhone = phone10(data.cleanPhone || data.phone);
-    const identity = cleanPhone
-      ? { tenantId: data.tenantId, date: data.date }
-      : { tenantId: data.tenantId, workerId: Number(data.workerId), date: data.date };
-    let existing = await Attendance.findOne(identity);
-    if (cleanPhone) {
-      const candidates = await Attendance.find(identity);
-      existing = candidates.find(
-        (row) => phone10(row.cleanPhone || row.phone) === cleanPhone,
-      ) || null;
+    let existing = await Attendance.findOne({ tenantId, workerId, date });
+    if (!existing && cleanPhone.length === 10) {
+      const candidates = await Attendance.find({ tenantId, date });
+      existing = candidates.find((row) => phone10(row.cleanPhone || row.phone) === cleanPhone) || null;
     }
 
     const update = { ...data, updatedAt: Date.now() };
@@ -72,15 +74,18 @@ exports.syncAttendance = async (req, res) => {
     }
 
     const requestedId = Number(data.id);
-    const idCollision = Number.isFinite(requestedId)
-      ? await Attendance.findOne({ tenantId: data.tenantId, id: requestedId })
+    const idCollision = Number.isInteger(requestedId) && requestedId > 0
+      ? await Attendance.findOne({ tenantId, id: requestedId })
       : null;
-    if (idCollision) {
-      const latest = await Attendance.findOne({ tenantId: data.tenantId })
+    let recordId = Number.isInteger(requestedId) && requestedId > 0 && !idCollision
+      ? requestedId
+      : null;
+    if (recordId == null) {
+      const latest = await Attendance.findOne({ tenantId })
         .sort({ id: -1 }).select({ id: 1 });
-      data.id = Number(latest?.id || 0) + 1;
+      recordId = Number(latest?.id || 0) + 1;
     }
-    const saved = await Attendance.create({ ...update, id: Number(data.id) });
+    const saved = await Attendance.create({ ...update, tenantId, workerId, siteId, date, id: recordId });
     res.json({ success: true, id: saved.id });
   } catch (error) {
     res.status(500).json({ error: error.message });

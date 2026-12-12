@@ -19,11 +19,11 @@ async function verifyPassword(password, encodedHash) {
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
 }
 
-function signAdminToken(adminId, email, secret) {
+function signAdminToken(adminId, email, secret, tokenVersion = 0) {
   const now = Math.floor(Date.now() / 1000);
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const payload = Buffer.from(JSON.stringify({
-    sub: String(adminId), email, role: 'ADMIN', iat: now, exp: now + TOKEN_TTL_SECONDS,
+    sub: String(adminId), email, role: 'ADMIN', ver: Number(tokenVersion) || 0, iat: now, exp: now + TOKEN_TTL_SECONDS,
   })).toString('base64url');
   const unsigned = `${header}.${payload}`;
   const signature = crypto.createHmac('sha256', secret).update(unsigned).digest('base64url');

@@ -229,17 +229,113 @@ async function listRecords(Model, req, { baseQuery = {}, searchFields = [], sort
   if (req.query.tenantId) query.tenantId = String(req.query.tenantId).trim();
   if (req.query.q && searchFields.length) {
     const match = new RegExp(escapeRegex(req.query.q.trim()), 'i');
-    query.$or = searchFields.map((field) => ({ [field]: match }));
+    const clauses = searchFields.map((field) => ({ [field]: match }));
+    const matchingContractors = await User.find({
+      role: 'CONTRACTOR',
+      $or: ['name', 'businessName', 'email', 'phone', 'tenantId'].map((field) => ({ [field]: match })),
+    }).select('tenantId -_id').lean();
+    const matchingTenantIds = matchingContractors.map((contractor) => contractor.tenantId).filter(Boolean);
+    if (matchingTenantIds.length) clauses.push({ tenantId: { $in: matchingTenantIds } });
+    query.$or = clauses;
   }
   if (req.query.from || req.query.to) {
     query.date = {};
     if (req.query.from) query.date.$gte = String(req.query.from);
     if (req.query.to) query.date.$lte = String(req.query.to);
   }
-  const [items, total] = await Promise.all([
-    Model.find(query).select(safeProjection).sort(sort).skip(skip).limit(limit).lean(),
+  const [rawItems, total] = await Promise.all([
+    Model.find(query).select('-_backupKey -__v -passwordHash -loginPin').sort(sort).skip(skip).limit(limit).lean(),
     Model.countDocuments(query),
   ]);
+  const tenantIds = [...new Set(rawItems.map((item) => String(item.tenantId || 'default').trim()))];
+  const contractors = tenantIds.length
+    ? await User.find({ role: 'CONTRACTOR', tenantId: { $in: tenantIds } })
+      .select('tenantId name businessName -_id').lean()
+    : [];
+  const contractorByTenant = new Map(contractors.map((contractor) => [String(contractor.tenantId), contractor]));
+  let items = rawItems.map(({ _id, ...item }) => {
+    const contractor = contractorByTenant.get(String(item.tenantId || 'default'));
+    return {
+      ...item,
+      recordKey: String(_id),
+      contractorName: item.contractorName || contractor?.name || '',
+      contractorBusiness: item.contractorBusiness || contractor?.businessName || '',
+    };
+  });
+
+  // Local IDs are only unique inside a contractor workspace. Always resolve
+  // worker/site links with both tenantId and ID so equal IDs cannot cross-link.
+  const scopeKey = (tenantId, id) => `${String(tenantId || 'default')}:${String(id ?? '')}`;
+  if (Model === Site && rawItems.length) {
+    const siteIds = [...new Set(rawItems.map((site) => Number(site.id)).filter(Number.isFinite))];
+    const [assignedWorkers, attendanceWorkers] = await Promise.all([
+      Worker.find({ tenantId: { $in: tenantIds }, defaultSiteId: { $in: siteIds }, isDeleted: { $in: [false, 0, null] } })
+        .select('tenantId id defaultSiteId -_id').lean(),
+      Attendance.aggregate([
+        { $match: { tenantId: { $in: tenantIds }, siteId: { $in: siteIds } } },
+        { $project: { tenantId: 1, siteId: 1, workerId: 1, effUnits: AGG_UNITS_EXPR } },
+        { $match: { effUnits: { $gt: 0 } } },
+        { $group: { _id: { tenantId: '$tenantId', siteId: '$siteId', workerId: '$workerId' } } },
+      ]),
+    ]);
+    const assignedBySite = new Map();
+    const presentBySite = new Map();
+    for (const worker of assignedWorkers) {
+      const key = scopeKey(worker.tenantId, worker.defaultSiteId);
+      if (!assignedBySite.has(key)) assignedBySite.set(key, new Set());
+      assignedBySite.get(key).add(String(worker.id));
+    }
+    for (const row of attendanceWorkers) {
+      const { tenantId, siteId, workerId } = row._id;
+      const key = scopeKey(tenantId, siteId);
+      if (!presentBySite.has(key)) presentBySite.set(key, new Set());
+      presentBySite.get(key).add(String(workerId));
+    }
+    items = items.map((site) => {
+      const key = scopeKey(site.tenantId, site.id);
+      const assigned = assignedBySite.get(key) || new Set();
+      const present = presentBySite.get(key) || new Set();
+      const allWorkers = new Set([...assigned, ...present]);
+      return {
+        ...site,
+        assignedWorkersCount: assigned.size,
+        attendanceWorkersCount: present.size,
+        workersCount: allWorkers.size,
+      };
+    });
+  } else if (Model === Attendance && rawItems.length) {
+    const siteIds = [...new Set(rawItems.map((attendance) => Number(attendance.siteId)).filter(Number.isFinite))];
+    const workerIds = [...new Set(rawItems.map((attendance) => Number(attendance.workerId)).filter(Number.isFinite))];
+    const [sites, workers] = await Promise.all([
+      Site.find({ tenantId: { $in: tenantIds }, id: { $in: siteIds } }).select('tenantId id name -_id').lean(),
+      Worker.find({ tenantId: { $in: tenantIds }, id: { $in: workerIds } }).select('tenantId id name phone -_id').lean(),
+    ]);
+    const siteByScope = new Map(sites.map((site) => [scopeKey(site.tenantId, site.id), site]));
+    const workerByScope = new Map(workers.map((worker) => [scopeKey(worker.tenantId, worker.id), worker]));
+    items = items.map((attendance) => {
+      const site = siteByScope.get(scopeKey(attendance.tenantId, attendance.siteId));
+      const worker = workerByScope.get(scopeKey(attendance.tenantId, attendance.workerId));
+      return {
+        ...attendance,
+        siteName: site?.name || `Site #${attendance.siteId}`,
+        workerName: attendance.workerName || worker?.name || `Worker #${attendance.workerId}`,
+        workerPhone: attendance.phone || worker?.phone || '',
+      };
+    });
+  } else if (Model === Worker && rawItems.length) {
+    const tenantScopedSiteIds = rawItems
+      .filter((worker) => worker.defaultSiteId != null)
+      .map((worker) => ({ tenantId: worker.tenantId || 'default', id: Number(worker.defaultSiteId) }));
+    const siteIds = [...new Set(tenantScopedSiteIds.map((site) => site.id).filter(Number.isFinite))];
+    const sites = siteIds.length
+      ? await Site.find({ tenantId: { $in: tenantIds }, id: { $in: siteIds } }).select('tenantId id name -_id').lean()
+      : [];
+    const siteByScope = new Map(sites.map((site) => [scopeKey(site.tenantId, site.id), site]));
+    items = items.map((worker) => ({
+      ...worker,
+      defaultSiteName: siteByScope.get(scopeKey(worker.tenantId, worker.defaultSiteId))?.name || '',
+    }));
+  }
   return { items, total, page, limit, pages: Math.ceil(total / limit) };
 }
 
@@ -278,6 +374,26 @@ exports.dashboard = async (req, res) => {
       computeTenantFinancials(),
     ]);
 
+    const recentTenantIds = [...new Set(recentAttendance.map((row) => String(row.tenantId || 'default')))];
+    const recentSiteIds = [...new Set(recentAttendance.map((row) => Number(row.siteId)).filter(Number.isFinite))];
+    const recentWorkerIds = [...new Set(recentAttendance.map((row) => Number(row.workerId)).filter(Number.isFinite))];
+    const [recentSites, recentWorkers] = await Promise.all([
+      recentSiteIds.length
+        ? Site.find({ tenantId: { $in: recentTenantIds }, id: { $in: recentSiteIds } }).select('tenantId id name -_id').lean()
+        : [],
+      recentWorkerIds.length
+        ? Worker.find({ tenantId: { $in: recentTenantIds }, id: { $in: recentWorkerIds } }).select('tenantId id name -_id').lean()
+        : [],
+    ]);
+    const recentScopeKey = (tenantId, id) => `${String(tenantId || 'default')}:${String(id ?? '')}`;
+    const recentSiteMap = new Map(recentSites.map((site) => [recentScopeKey(site.tenantId, site.id), site.name]));
+    const recentWorkerMap = new Map(recentWorkers.map((worker) => [recentScopeKey(worker.tenantId, worker.id), worker.name]));
+    const enrichedRecentAttendance = recentAttendance.map((row) => ({
+      ...row,
+      workerName: row.workerName || recentWorkerMap.get(recentScopeKey(row.tenantId, row.workerId)) || `Worker #${row.workerId}`,
+      siteName: recentSiteMap.get(recentScopeKey(row.tenantId, row.siteId)) || `Site #${row.siteId}`,
+    }));
+
     let totalHajri = 0;
     let totalWages = 0;
     let totalAdvances = 0;
@@ -305,7 +421,7 @@ exports.dashboard = async (req, res) => {
         netPayable: Math.round(totalWages - totalAdvances),
       },
       plans: planRows.map((row) => ({ plan: row._id, count: row.count })),
-      recentAttendance,
+      recentAttendance: enrichedRecentAttendance,
       recentAdvances,
     };
 
@@ -393,8 +509,14 @@ exports.contractorHistory = async (req, res) => {
 
     const from = req.query.from ? String(req.query.from).trim() : '';
     const to = req.query.to ? String(req.query.to).trim() : '';
-    const cacheKey = `history:${tenantId}:${from}:${to}`;
-    const cached = getCached(cacheKey);
+    const q = req.query.q ? String(req.query.q).trim() : '';
+    const attendancePage = Math.max(1, Number.parseInt(req.query.attendancePage, 10) || 1);
+    const advancePage = Math.max(1, Number.parseInt(req.query.advancePage, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 25));
+    const attendanceSkip = (attendancePage - 1) * limit;
+    const advanceSkip = (advancePage - 1) * limit;
+    const cacheKey = `history:${tenantId}:${from}:${to}:${q}:${attendancePage}:${advancePage}:${limit}`;
+    const cached = req.query.refresh === '1' ? null : getCached(cacheKey);
     if (cached) return res.json(cached);
 
     const contractor = await User.findOne({ tenantId, role: 'CONTRACTOR' }).select(safeProjection).lean();
@@ -407,7 +529,7 @@ exports.contractorHistory = async (req, res) => {
       if (to) dateFilter.date.$lte = to;
     }
 
-    const [sites, workers, attAgg, advAgg, attendances, advances] = await Promise.all([
+    const [sites, workers, attAgg, advAgg, siteWorkerRows] = await Promise.all([
       Site.find({ tenantId }).select(safeProjection).sort({ id: 1 }).lean(),
       Worker.find({ tenantId }).select(safeProjection).sort({ isDeleted: 1, id: 1 }).lean(),
       Attendance.aggregate([
@@ -420,14 +542,62 @@ exports.contractorHistory = async (req, res) => {
         { $match: { tenantId, ...dateFilter, amount: { $gt: 0 } } },
         { $group: { _id: '$workerId', totalAdvances: { $sum: '$amount' }, advancesCount: { $sum: 1 } } },
       ]),
-      Attendance.find({ tenantId, ...dateFilter }).select(safeProjection).sort({ date: -1, id: -1 }).limit(200).lean(),
-      Advance.find({ tenantId, ...dateFilter }).select(safeProjection).sort({ date: -1, id: -1 }).limit(200).lean(),
+      Attendance.aggregate([
+        { $match: { tenantId, siteId: { $gt: 0 }, workerId: { $gt: 0 } } },
+        { $project: { siteId: 1, workerId: 1, effUnits: AGG_UNITS_EXPR } },
+        { $match: { effUnits: { $gt: 0 } } },
+        { $group: { _id: { siteId: '$siteId', workerId: '$workerId' } } },
+      ]),
     ]);
 
     const siteMap = new Map(sites.map((s) => [String(s.id), s.name]));
     const workerMap = new Map(workers.map((w) => [String(w.id), w]));
     const attByWorker = new Map(attAgg.map((r) => [String(r._id), r]));
     const advByWorker = new Map(advAgg.map((r) => [String(r._id), r]));
+
+    const attendanceQuery = { tenantId, ...dateFilter };
+    const advanceQuery = { tenantId, ...dateFilter };
+    if (q) {
+      const match = new RegExp(escapeRegex(q), 'i');
+      const numeric = Number(q);
+      const numericClauses = Number.isInteger(numeric) && numeric > 0
+        ? [{ id: numeric }, { workerId: numeric }, { siteId: numeric }]
+        : [];
+      const matchingWorkerIds = workers
+        .filter((worker) => match.test(String(worker.name || '')) || match.test(String(worker.phone || '')))
+        .map((worker) => Number(worker.id))
+        .filter((id) => Number.isInteger(id) && id > 0);
+      const matchingSiteIds = sites
+        .filter((site) => match.test(String(site.name || '')) || match.test(String(site.location || '')))
+        .map((site) => Number(site.id))
+        .filter((id) => Number.isInteger(id) && id > 0);
+      const commonClauses = [
+        { workerName: match },
+        { contractorName: match },
+        { contractorBusiness: match },
+        { phone: match },
+        { date: match },
+        { notes: match },
+        ...numericClauses,
+      ];
+      attendanceQuery.$or = [...commonClauses, { status: match }];
+      advanceQuery.$or = [...commonClauses, { paymentMode: match }];
+      if (matchingWorkerIds.length) {
+        attendanceQuery.$or.push({ workerId: { $in: matchingWorkerIds } });
+        advanceQuery.$or.push({ workerId: { $in: matchingWorkerIds } });
+      }
+      if (matchingSiteIds.length) {
+        attendanceQuery.$or.push({ siteId: { $in: matchingSiteIds } });
+        advanceQuery.$or.push({ siteId: { $in: matchingSiteIds } });
+      }
+    }
+
+    const [attendances, attendanceTotal, advances, advanceTotal] = await Promise.all([
+      Attendance.find(attendanceQuery).select(safeProjection).sort({ date: -1, updatedAt: -1, id: -1 }).skip(attendanceSkip).limit(limit).lean(),
+      Attendance.countDocuments(attendanceQuery),
+      Advance.find(advanceQuery).select(safeProjection).sort({ date: -1, updatedAt: -1, id: -1 }).skip(advanceSkip).limit(limit).lean(),
+      Advance.countDocuments(advanceQuery),
+    ]);
 
     let totalHajri = 0;
     let totalWages = 0;
@@ -463,13 +633,24 @@ exports.contractorHistory = async (req, res) => {
       };
     });
 
-    const siteWorkerCounts = new Map();
+    const activeWorkerIds = new Set(
+      workers.filter((worker) => !isDeletedFlag(worker.isDeleted)).map((worker) => Number(worker.id)),
+    );
+    const siteWorkerIds = new Map();
+    const addSiteWorker = (siteId, workerId) => {
+      const siteKey = String(siteId || '');
+      const workerKey = Number(workerId);
+      if (!siteKey || !activeWorkerIds.has(workerKey)) return;
+      if (!siteWorkerIds.has(siteKey)) siteWorkerIds.set(siteKey, new Set());
+      siteWorkerIds.get(siteKey).add(workerKey);
+    };
     for (const w of workers) {
-      if (!isDeletedFlag(w.isDeleted) && w.defaultSiteId != null) {
-        const key = String(w.defaultSiteId);
-        siteWorkerCounts.set(key, (siteWorkerCounts.get(key) || 0) + 1);
-      }
+      if (!isDeletedFlag(w.isDeleted) && w.defaultSiteId != null) addSiteWorker(w.defaultSiteId, w.id);
     }
+    for (const row of siteWorkerRows) addSiteWorker(row._id.siteId, row._id.workerId);
+    const siteWorkerCounts = new Map(
+      [...siteWorkerIds.entries()].map(([siteId, workerIds]) => [siteId, workerIds.size]),
+    );
 
     const enrichedSites = sites.map((s) => ({
       ...s,
@@ -508,6 +689,18 @@ exports.contractorHistory = async (req, res) => {
       workers: enrichedWorkers,
       attendances: enrichedAttendances,
       advances: enrichedAdvances,
+      attendancePagination: {
+        page: attendancePage,
+        limit,
+        total: attendanceTotal,
+        pages: Math.max(1, Math.ceil(attendanceTotal / limit)),
+      },
+      advancePagination: {
+        page: advancePage,
+        limit,
+        total: advanceTotal,
+        pages: Math.max(1, Math.ceil(advanceTotal / limit)),
+      },
     };
 
     res.json(setCached(cacheKey, payload));
@@ -718,7 +911,7 @@ exports.settings = async (req, res) => {
     if (cached) return res.json(cached);
 
     const [admins, contractorsCount, workersCount, sitesCount, attendancesCount, advancesCount, recentSyncs] = await Promise.all([
-      Admin.find({}).select('-_id -passwordHash -__v').sort({ createdAt: -1 }).lean(),
+      Admin.find({}).select('-_id -passwordHash -tokenVersion -__v').sort({ createdAt: -1 }).lean(),
       User.countDocuments({ role: 'CONTRACTOR' }),
       Worker.countDocuments({}),
       Site.countDocuments({}),

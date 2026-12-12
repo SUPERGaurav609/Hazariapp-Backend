@@ -5,6 +5,7 @@ const AdminSchema = new Schema({
   displayName: { type: String, default: 'System Admin' },
   passwordHash: { type: String, required: true, select: false },
   isActive: { type: Boolean, default: true },
+  tokenVersion: { type: Number, default: 0 },
   createdAt: { type: Number, default: Date.now },
   updatedAt: { type: Number, default: Date.now },
   lastLoginAt: { type: Number, default: 0 },

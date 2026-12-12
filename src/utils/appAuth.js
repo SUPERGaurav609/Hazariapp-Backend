@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const https = require('node:https');
 const { verifyAdminToken } = require('./adminAuth');
+const Admin = require('../models/Admin');
 
 const APP_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
 const FIREBASE_CERTS_URL =
@@ -178,6 +179,8 @@ async function verifyAnyAuthToken(token) {
   if (adminSecret) {
     const adminPayload = verifyAdminToken(token, adminSecret);
     if (adminPayload) {
+      const admin = await Admin.findById(adminPayload.sub).select('isActive tokenVersion').lean();
+      if (!admin?.isActive || Number(admin.tokenVersion || 0) !== Number(adminPayload.ver || 0)) return null;
       return {
         authType: 'admin_jwt',
         role: 'ADMIN',
