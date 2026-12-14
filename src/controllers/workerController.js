@@ -75,7 +75,28 @@ exports.loginWorker = async (req, res) => {
       isDeleted: { $in: [false, 0, null] },
     };
     if (tenantId) query.tenantId = tenantId;
-    const candidates = await Worker.find(query).sort({ tenantId: 1, id: 1 }).limit(200);
+    const candidates = await Worker.find(query)
+      .select({
+        id: 1,
+        name: 1,
+        phone: 1,
+        dailyWage: 1,
+        defaultSiteId: 1,
+        joinedDate: 1,
+        leftDate: 1,
+        hasLoginAccess: 1,
+        isForeman: 1,
+        foremanId: 1,
+        tenantId: 1,
+        ownerUid: 1,
+        photoUri: 1,
+        gender: 1,
+        isDeleted: 1,
+        createdAt: 1,
+        loginPin: 1,
+      })
+      .sort({ tenantId: 1, id: 1 })
+      .limit(200);
     const assignments = candidates
       .filter((candidate) => String(candidate.loginPin || '').trim() === String(pin).trim())
       .map((candidate) => ({

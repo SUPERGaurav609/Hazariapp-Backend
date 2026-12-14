@@ -28,5 +28,6 @@ const WorkerSchema = new Schema({
 
 WorkerSchema.index({ tenantId: 1, isDeleted: 1 });
 WorkerSchema.index({ tenantId: 1, cleanPhone: 1 });
+WorkerSchema.index({ cleanPhone: 1, tenantId: 1, id: 1 });
 
 module.exports = model('Worker', WorkerSchema);
