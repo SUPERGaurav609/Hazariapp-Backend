@@ -1,6 +1,7 @@
 ﻿const router = require('express').Router();
 const authController = require('../controllers/adminAuthController');
 const controller = require('../controllers/adminController');
+const extrasController = require('../controllers/adminExtrasController');
 const requireAdmin = require('../middleware/requireAdmin');
 
 router.post('/auth/login', authController.login);
@@ -27,5 +28,22 @@ router.get('/plans', controller.plans);
 router.post('/plans', controller.createPlan);
 router.patch('/plans/:id', controller.updatePlan);
 router.delete('/plans/:id', controller.deletePlan);
+
+// Push Notifications
+router.get('/notifications', extrasController.listNotifications);
+router.post('/notifications', extrasController.createNotification);
+router.delete('/notifications/:id', extrasController.deleteNotification);
+
+// Subscriber Count & Amount
+router.get('/subscribers', extrasController.getSubscribersSummary);
+
+// AdMob Earned Amount
+router.get('/admob', extrasController.listAdMobEntries);
+router.post('/admob', extrasController.createAdMobEntry);
+router.delete('/admob/:id', extrasController.deleteAdMobEntry);
+
+// Play Store Data (Rating, Count, Downloads)
+router.get('/playstore', extrasController.getPlayStoreData);
+router.post('/playstore', extrasController.updatePlayStoreData);
 
 module.exports = router;

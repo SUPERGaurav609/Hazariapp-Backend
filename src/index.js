@@ -25,6 +25,7 @@ app.use(['/api/users', '/api/workers', '/api/sites', '/api/attendances', '/api/a
 app.use('/api/admin', require('./routes/admin'));
 app.use('/api/users', require('./routes/users'));
 app.use('/api/plans', require('./routes/plans'));
+app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api/workers', require('./routes/workers'));
 app.use('/api/sites', require('./routes/sites'));
 app.use('/api/attendances', require('./routes/attendances'));
