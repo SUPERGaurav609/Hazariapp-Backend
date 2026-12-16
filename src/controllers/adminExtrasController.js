@@ -8,6 +8,7 @@ const { Plan, ensureDefaultPlans } = require('../models/Plan');
 const Notification = require('../models/Notification');
 const AdMobEntry = require('../models/AdMobEntry');
 const PlayStoreConfig = require('../models/PlayStoreConfig');
+const { sendPushToTarget } = require('../utils/fcmSender');
 
 // --- Push Notifications ---
 exports.listNotifications = async (_req, res) => {
@@ -36,9 +37,17 @@ exports.createNotification = async (req, res) => {
       createdAt: Date.now(),
     });
     const obj = created.toObject();
+    const fcm = await sendPushToTarget({
+      title: obj.title,
+      message: obj.message,
+      target: obj.target,
+      priority: obj.priority,
+      notificationId: String(obj._id),
+    });
     res.status(201).json({
       success: true,
       item: { ...obj, id: String(obj._id), _id: undefined, __v: undefined },
+      fcm,
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
