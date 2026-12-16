@@ -375,23 +375,37 @@ exports.getWorkerMusterCard = async (req, res) => {
     const siteName = (worker.defaultSiteId && sitesById[worker.defaultSiteId]) || 'All Sites';
     const contractorName = contractor?.businessName || contractor?.name || tenantId;
     const dailyWage = Number(worker.dailyWage || 500);
+    const cleanPhone = String(worker.cleanPhone || worker.phone || '').replace(/\D/g, '').slice(-10);
+
+    const matchOr = [{ tenantId, workerId }];
+    if (cleanPhone.length === 10) {
+      matchOr.push({ cleanPhone, tenantId: { $in: [tenantId, 'default'] } });
+    }
+
+    const [matchedAtts, matchedAdvs] = await Promise.all([
+      Attendance.find({ $or: matchOr, date: { $regex: `^${month}-` } }).select('-_id -_backupKey -__v').lean(),
+      Advance.find({ $or: matchOr, date: { $regex: `^${month}-` } }).select('-_id -_backupKey -__v').lean(),
+    ]);
 
     const attByDay = {};
-    let totalHajri = 0;
-    for (const a of attendances) {
+    for (const a of matchedAtts) {
       const day = Number(String(a.date || '').split('-').pop());
       if (!day) continue;
       const status = String(a.status || 'P');
       const units = status === 'A' ? 0 : Number(a.units ?? (status === '½' ? 0.5 : status === 'P½' ? 1.5 : status === 'PP' ? 2 : 1));
-      attByDay[day] = { status, units };
+      const existing = attByDay[day];
+      if (!existing || units > existing.units) {
+        attByDay[day] = { status, units };
+      }
     }
+    let totalHajri = 0;
     for (const entry of Object.values(attByDay)) {
       totalHajri += Number(entry.units || 0);
     }
 
     const advByDay = {};
     let totalAdvance = 0;
-    for (const adv of advances) {
+    for (const adv of matchedAdvs) {
       const day = Number(String(adv.date || '').split('-').pop());
       const amt = Number(adv.amount || 0);
       totalAdvance += amt;

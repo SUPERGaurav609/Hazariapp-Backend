@@ -19,17 +19,26 @@ exports.listAttendances = async (req, res) => {
       if (ids.length) query.tenantId = { $in: ids };
     } else if (tenantId) query.tenantId = tenantId;
     if (req.auth.role === 'WORKER') {
+      delete query.tenantId;
+      delete query.ownerUid;
       const requestedTenants = tenantIds
         ? new Set(tenantIds.split(',').map((id) => id.trim()).filter(Boolean))
         : tenantId ? new Set([tenantId]) : new Set();
       const assignments = (req.auth.workerAssignments || []).filter((assignment) =>
         requestedTenants.has(assignment.tenantId)
       );
-      if (!assignments.length) return res.json([]);
-      query.$or = assignments.map(({ tenantId: assignedTenantId, workerId: assignedWorkerId }) => ({
+      const orClauses = assignments.map(({ tenantId: assignedTenantId, workerId: assignedWorkerId }) => ({
         tenantId: assignedTenantId,
         workerId: assignedWorkerId,
       }));
+      if (req.auth.cleanPhone && req.auth.cleanPhone.length === 10) {
+        orClauses.push({
+          cleanPhone: req.auth.cleanPhone,
+          tenantId: { $in: [...requestedTenants, 'default'] },
+        });
+      }
+      if (!orClauses.length) return res.json([]);
+      query.$or = orClauses;
     } else if (workerId) {
       query.workerId = Number(workerId);
     }
