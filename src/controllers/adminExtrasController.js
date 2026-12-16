@@ -1,5 +1,9 @@
 const https = require('node:https');
 const User = require('../models/User');
+const Worker = require('../models/Worker');
+const Site = require('../models/Site');
+const Attendance = require('../models/Attendance');
+const Advance = require('../models/Advance');
 const { Plan, ensureDefaultPlans } = require('../models/Plan');
 const Notification = require('../models/Notification');
 const AdMobEntry = require('../models/AdMobEntry');
@@ -332,6 +336,88 @@ exports.updatePlayStoreData = async (req, res) => {
     ).select('-_id -__v').lean();
 
     res.json({ success: true, item: updated });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// --- Worker Muster Card ---
+exports.getWorkerMusterCard = async (req, res) => {
+  try {
+    const tenantId = String(req.params.tenantId || '').trim();
+    const workerId = Number(req.params.workerId);
+    if (!tenantId || !Number.isFinite(workerId)) {
+      return res.status(400).json({ error: 'Valid tenantId and workerId are required' });
+    }
+
+    const now = new Date();
+    const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const month = /^\d{4}-\d{2}$/.test(String(req.query.month || ''))
+      ? String(req.query.month)
+      : defaultMonth;
+
+    const [yearNum, monthNum] = month.split('-').map(Number);
+    const daysInMonth = new Date(yearNum, monthNum, 0).getDate();
+
+    const [worker, contractor, sites, attendances, advances] = await Promise.all([
+      Worker.findOne({ tenantId, id: workerId }).select('-_id -_backupKey -__v -loginPin').lean(),
+      User.findOne({ tenantId, role: 'CONTRACTOR' }).select('-_id -_backupKey -__v -passwordHash').lean(),
+      Site.find({ tenantId }).select('-_id -_backupKey -__v').lean(),
+      Attendance.find({ tenantId, workerId, date: { $regex: `^${month}-` } }).select('-_id -_backupKey -__v').lean(),
+      Advance.find({ tenantId, workerId, date: { $regex: `^${month}-` } }).select('-_id -_backupKey -__v').lean(),
+    ]);
+
+    if (!worker) {
+      return res.status(404).json({ error: 'Worker not found' });
+    }
+
+    const sitesById = Object.fromEntries(sites.map((s) => [s.id, s.name]));
+    const siteName = (worker.defaultSiteId && sitesById[worker.defaultSiteId]) || 'All Sites';
+    const contractorName = contractor?.businessName || contractor?.name || tenantId;
+    const dailyWage = Number(worker.dailyWage || 500);
+
+    const attByDay = {};
+    let totalHajri = 0;
+    for (const a of attendances) {
+      const day = Number(String(a.date || '').split('-').pop());
+      if (!day) continue;
+      const status = String(a.status || 'P');
+      const units = status === 'A' ? 0 : Number(a.units ?? (status === '½' ? 0.5 : status === 'P½' ? 1.5 : status === 'PP' ? 2 : 1));
+      attByDay[day] = { status, units };
+    }
+    for (const entry of Object.values(attByDay)) {
+      totalHajri += Number(entry.units || 0);
+    }
+
+    const advByDay = {};
+    let totalAdvance = 0;
+    for (const adv of advances) {
+      const day = Number(String(adv.date || '').split('-').pop());
+      const amt = Number(adv.amount || 0);
+      totalAdvance += amt;
+      if (day) {
+        advByDay[day] = (advByDay[day] || 0) + amt;
+      }
+    }
+
+    const totalPay = totalHajri * dailyWage;
+    const balance = totalPay - totalAdvance;
+
+    res.json({
+      month,
+      daysInMonth,
+      contractorName,
+      siteName,
+      worker,
+      attByDay,
+      advByDay,
+      totals: {
+        totalHajri,
+        totalPay,
+        totalAdvance,
+        balance,
+      },
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

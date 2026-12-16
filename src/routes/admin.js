@@ -46,4 +46,7 @@ router.delete('/admob/:id', extrasController.deleteAdMobEntry);
 router.get('/playstore', extrasController.getPlayStoreData);
 router.post('/playstore', extrasController.updatePlayStoreData);
 
+// Worker Muster Card
+router.get('/workers/:tenantId/:workerId/muster-card', extrasController.getWorkerMusterCard);
+
 module.exports = router;
