@@ -553,8 +553,7 @@ exports.contractors = async (req, res) => {
     const query = { role: 'CONTRACTOR' };
     if (req.query.q) {
       const match = new RegExp(escapeRegex(req.query.q.trim()), 'i');
-      query.$or = ['name', 'businessName', 'email', 'phone', 'tenantId'].map((field) => ({ [field]: match }));
-      query.$or = ['name', 'businessName', 'email', 'cleanEmail', 'phone', 'cleanPhone', 'tenantId'].map((field) => ({ [field]: match }));
+      query.$or = ['name', 'businessName', 'email', 'cleanEmail', 'phone', 'cleanPhone', 'tenantId', 'country', 'state', 'district', 'userType'].map((field) => ({ [field]: match }));
     }
     if (req.query.plan) query.subscriptionPlan = req.query.plan;
     const [rawItems, total] = await Promise.all([

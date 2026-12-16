@@ -1,8 +1,30 @@
 const Worker = require('../models/Worker');
+const User = require('../models/User');
 const { signAppToken } = require('../utils/appAuth');
 const { hasTenantAccess } = require('../middleware/requireAppAuth');
 
 const phone10 = (value) => String(value || '').replace(/\D/g, '').slice(-10);
+
+async function resolveContractorMap(tenantIds) {
+  const cleanIds = [...new Set((tenantIds || []).map((t) => String(t || '').trim()).filter((t) => t && t !== 'default' && t !== 'demo'))];
+  if (!cleanIds.length) return new Map();
+  const users = await User.find({ role: 'CONTRACTOR', tenantId: { $in: cleanIds } })
+    .select('tenantId name businessName')
+    .lean();
+  const map = new Map();
+  for (const u of users) {
+    const tid = String(u.tenantId || '').trim();
+    if (!tid) continue;
+    const display = String(u.businessName || u.name || '').trim();
+    if (!map.has(tid) || display) {
+      map.set(tid, {
+        contractorName: String(u.name || '').trim(),
+        contractorBusiness: String(u.businessName || u.name || '').trim(),
+      });
+    }
+  }
+  return map;
+}
 
 exports.listWorkers = async (req, res) => {
   try {
@@ -33,8 +55,17 @@ exports.listWorkers = async (req, res) => {
     if (!includeDeleted || includeDeleted === 'false') {
       query.isDeleted = { $in: [false, 0, null] };
     }
-    const workers = await Worker.find(query, { _id: 0, _backupKey: 0 }).sort({ id: 1 });
-    res.json(workers);
+    const workers = await Worker.find(query, { _id: 0, _backupKey: 0 }).sort({ id: 1 }).lean();
+    const contractorMap = await resolveContractorMap(workers.map((w) => w.tenantId));
+    const enriched = workers.map((w) => {
+      const c = contractorMap.get(String(w.tenantId || '').trim());
+      return {
+        ...w,
+        contractorName: w.contractorName || c?.contractorName || '',
+        contractorBusiness: w.contractorBusiness || c?.contractorBusiness || c?.contractorName || '',
+      };
+    });
+    res.json(enriched);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -116,6 +147,21 @@ exports.loginWorker = async (req, res) => {
     delete safeWorker._backupKey;
     delete safeWorker.__v;
     delete safeWorker.loginPin;
+    const contractorMap = await resolveContractorMap(assignments.map((a) => a.tenantId));
+    const enrichedAssignments = assignments.map((a) => {
+      const c = contractorMap.get(String(a.tenantId || '').trim());
+      return {
+        ...a,
+        contractorName: c?.contractorName || '',
+        contractorBusiness: c?.contractorBusiness || c?.contractorName || '',
+      };
+    });
+    const primaryContractor = contractorMap.get(String(safeWorker.tenantId || '').trim())
+      || [...contractorMap.values()][0];
+    if (primaryContractor) {
+      safeWorker.contractorName = safeWorker.contractorName || primaryContractor.contractorName || '';
+      safeWorker.contractorBusiness = safeWorker.contractorBusiness || primaryContractor.contractorBusiness || '';
+    }
     const token = signAppToken({
       sub: `worker_${safeWorker.id}_${safeWorker.tenantId || ''}`,
       role: 'WORKER',
@@ -125,7 +171,7 @@ exports.loginWorker = async (req, res) => {
       cleanPhone,
       workerAssignments: assignments,
     });
-    res.json({ ...safeWorker, workerAssignments: assignments, ...(token ? { token } : {}) });
+    res.json({ ...safeWorker, workerAssignments: enrichedAssignments, ...(token ? { token } : {}) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
