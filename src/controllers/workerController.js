@@ -177,6 +177,42 @@ exports.loginWorker = async (req, res) => {
   }
 };
 
+exports.resetWorkerPin = async (req, res) => {
+  try {
+    const { mobileNumber, otp, newPin } = req.body || {};
+    const cleanPhone = phone10(mobileNumber);
+    if (cleanPhone.length !== 10) {
+      return res.status(400).json({ error: 'Valid 10-digit mobile number is required' });
+    }
+    if (String(otp || '').trim() !== '1234') {
+      return res.status(400).json({ error: 'Invalid OTP. Please enter 1234.' });
+    }
+    const cleanPin = String(newPin || '').trim();
+    if (!/^\d{4}$/.test(cleanPin)) {
+      return res.status(400).json({ error: 'New PIN must be exactly 4 digits' });
+    }
+    const updated = await Worker.updateMany(
+      {
+        cleanPhone,
+        isDeleted: { $in: [false, 0, null] },
+      },
+      {
+        $set: {
+          loginPin: cleanPin,
+          hasLoginAccess: true,
+          updatedAt: Date.now(),
+        },
+      }
+    );
+    if (!updated.matchedCount) {
+      return res.status(404).json({ error: 'No worker account found for this mobile number' });
+    }
+    res.json({ success: true, message: 'PIN reset successfully. Please log in.' });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
 exports.syncWorker = async (req, res) => {
   try {
     const data = req.body;

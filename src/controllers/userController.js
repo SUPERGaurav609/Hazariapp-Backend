@@ -149,3 +149,39 @@ exports.loginContractor = async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 };
+
+exports.resetContractorPassword = async (req, res) => {
+  try {
+    const { mobileNumber, otp, newPassword } = req.body || {};
+    const cleanPhone = phone10(mobileNumber);
+    if (cleanPhone.length !== 10) {
+      return res.status(400).json({ error: 'Valid 10-digit mobile number is required' });
+    }
+    if (String(otp || '').trim() !== '1234') {
+      return res.status(400).json({ error: 'Invalid OTP. Please enter 1234.' });
+    }
+    const cleanPassword = String(newPassword || '').trim();
+    if (cleanPassword.length < 4) {
+      return res.status(400).json({ error: 'New password must be at least 4 characters' });
+    }
+    const updated = await User.updateMany(
+      {
+        role: 'CONTRACTOR',
+        $or: [{ cleanPhone }, { phone: cleanPhone }],
+      },
+      {
+        $set: {
+          passwordHash: cleanPassword,
+          cleanPhone,
+          updatedAt: new Date().toISOString(),
+        },
+      }
+    );
+    if (!updated.matchedCount) {
+      return res.status(404).json({ error: 'No contractor account found for this mobile number' });
+    }
+    res.json({ success: true, message: 'Password reset successfully. Please log in.' });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
