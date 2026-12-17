@@ -14,6 +14,8 @@ router.get('/dashboard', controller.dashboard);
 router.get('/contractors', controller.contractors);
 router.get('/contractors/:tenantId/history', controller.contractorHistory);
 router.patch('/contractors/:tenantId/plan', controller.updateContractorPlan);
+router.patch('/contractors/:tenantId/freeze', controller.toggleContractorFreeze);
+router.patch('/contractors/:tenantId/delete', controller.toggleContractorDelete);
 router.get('/workers', controller.workers);
 router.patch('/workers/:tenantId/:id/toggle-delete', controller.toggleWorkerDelete);
 router.get('/sites', controller.sites);

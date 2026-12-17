@@ -12,7 +12,10 @@ async function resolveAuthContext(req) {
   if (auth.authType === 'firebase' && auth.sub) {
     const query = { role: 'CONTRACTOR', $or: [{ ownerUid: auth.sub }, { tenantId: `tenant_${auth.sub}` }] };
     if (auth.cleanEmail) query.$or.push({ cleanEmail: auth.cleanEmail });
-    const dbUser = await User.findOne(query).select({ tenantId: 1, ownerUid: 1 }).lean();
+    const dbUser = await User.findOne(query).select({ tenantId: 1, ownerUid: 1, isFrozen: 1, isDeleted: 1, accountStatus: 1 }).lean();
+    if (dbUser && (dbUser.isDeleted || dbUser.isFrozen || dbUser.accountStatus === 'DELETED' || dbUser.accountStatus === 'FROZEN')) {
+      return null;
+    }
     if (dbUser) {
       auth.allowedTenants = new Set(
         [auth.tenantId, auth.ownerUid, dbUser.tenantId, dbUser.ownerUid].filter(Boolean),
@@ -39,6 +42,14 @@ async function resolveAuthContext(req) {
     if (!auth.workerAssignments.length) return null;
     auth.allowedTenants = new Set(auth.workerAssignments.map((assignment) => assignment.tenantId));
   } else {
+    if (auth.role === 'CONTRACTOR' && auth.tenantId && auth.tenantId !== 'demo') {
+      const dbUser = await User.findOne({ role: 'CONTRACTOR', tenantId: auth.tenantId })
+        .select({ isFrozen: 1, isDeleted: 1, accountStatus: 1 })
+        .lean();
+      if (dbUser && (dbUser.isDeleted || dbUser.isFrozen || dbUser.accountStatus === 'DELETED' || dbUser.accountStatus === 'FROZEN')) {
+        return null;
+      }
+    }
     auth.allowedTenants = new Set([auth.tenantId, auth.ownerUid].filter(Boolean));
   }
   return auth;

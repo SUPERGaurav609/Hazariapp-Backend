@@ -555,7 +555,23 @@ exports.contractors = async (req, res) => {
       const match = new RegExp(escapeRegex(req.query.q.trim()), 'i');
       query.$or = ['name', 'businessName', 'email', 'cleanEmail', 'phone', 'cleanPhone', 'tenantId', 'country', 'state', 'district', 'userType'].map((field) => ({ [field]: match }));
     }
-    if (req.query.plan) query.subscriptionPlan = req.query.plan;
+    if (req.query.plan) query.subscriptionPlan = String(req.query.plan).trim().toUpperCase();
+    if (req.query.userType) query.userType = String(req.query.userType).trim();
+    const statusFilter = String(req.query.status || '').trim().toUpperCase();
+    if (statusFilter === 'FROZEN') {
+      query.$and = [
+        { $or: [{ isFrozen: true }, { accountStatus: 'FROZEN' }] },
+        { isDeleted: { $ne: true }, accountStatus: { $ne: 'DELETED' } },
+      ];
+    } else if (statusFilter === 'DELETED') {
+      query.$and = [
+        { $or: [{ isDeleted: true }, { accountStatus: 'DELETED' }] },
+      ];
+    } else if (statusFilter === 'ACTIVE') {
+      query.isDeleted = { $ne: true };
+      query.isFrozen = { $ne: true };
+      query.accountStatus = { $nin: ['FROZEN', 'DELETED'] };
+    }
     const [rawItems, total] = await Promise.all([
       User.aggregate([
         { $match: query },
@@ -839,6 +855,62 @@ exports.updateContractorPlan = async (req, res) => {
       { new: true },
     ).select(safeProjection).lean();
     if (!updated) return res.status(404).json({ error: 'Contractor account not found' });
+    invalidateCache();
+    res.json({ success: true, contractor: updated });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+exports.toggleContractorFreeze = async (req, res) => {
+  try {
+    const tenantId = String(req.params.tenantId || '').trim();
+    if (!tenantId) return res.status(400).json({ error: 'tenantId required' });
+    const existing = await User.findOne({ tenantId, role: 'CONTRACTOR' }).lean();
+    if (!existing) return res.status(404).json({ error: 'Contractor account not found' });
+    if (existing.isDeleted || existing.accountStatus === 'DELETED') {
+      return res.status(400).json({ error: 'Restore deleted contractor before freezing/unfreezing' });
+    }
+    const nextFrozen = !(existing.isFrozen || existing.accountStatus === 'FROZEN');
+    await User.updateMany(
+      { tenantId, role: 'CONTRACTOR' },
+      {
+        $set: {
+          isFrozen: nextFrozen,
+          frozenAt: nextFrozen ? Date.now() : 0,
+          accountStatus: nextFrozen ? 'FROZEN' : 'ACTIVE',
+          updatedAt: Date.now(),
+        },
+      },
+    );
+    const updated = await User.findOne({ tenantId, role: 'CONTRACTOR' }).select(safeProjection).lean();
+    invalidateCache();
+    res.json({ success: true, contractor: updated });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+exports.toggleContractorDelete = async (req, res) => {
+  try {
+    const tenantId = String(req.params.tenantId || '').trim();
+    if (!tenantId) return res.status(400).json({ error: 'tenantId required' });
+    const existing = await User.findOne({ tenantId, role: 'CONTRACTOR' }).lean();
+    if (!existing) return res.status(404).json({ error: 'Contractor account not found' });
+    const nextDeleted = !(existing.isDeleted || existing.accountStatus === 'DELETED');
+    await User.updateMany(
+      { tenantId, role: 'CONTRACTOR' },
+      {
+        $set: {
+          isDeleted: nextDeleted,
+          deletedAt: nextDeleted ? Date.now() : 0,
+          isFrozen: nextDeleted ? false : Boolean(existing.isFrozen),
+          accountStatus: nextDeleted ? 'DELETED' : 'ACTIVE',
+          updatedAt: Date.now(),
+        },
+      },
+    );
+    const updated = await User.findOne({ tenantId, role: 'CONTRACTOR' }).select(safeProjection).lean();
     invalidateCache();
     res.json({ success: true, contractor: updated });
   } catch (error) {

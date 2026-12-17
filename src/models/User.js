@@ -24,6 +24,11 @@ const UserSchema = new Schema({
   subscriptionExpiry: { type: Number, default: 0 },
   subscriptionPurchaseToken: { type: String, default: '' },
   subscriptionDowngradedAt: { type: Number, default: 0 },
+  accountStatus: { type: String, default: 'ACTIVE' }, // ACTIVE, FROZEN, DELETED
+  isFrozen: { type: Boolean, default: false },
+  frozenAt: { type: Number, default: 0 },
+  isDeleted: { type: Boolean, default: false },
+  deletedAt: { type: Number, default: 0 },
   createdAt: { type: Number, default: 0 },
   updatedAt: { type: Schema.Types.Mixed },
   _backupKey: String,

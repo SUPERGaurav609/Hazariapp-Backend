@@ -143,6 +143,12 @@ exports.loginContractor = async (req, res) => {
     else query.cleanPhone = phone10(clean);
     const user = await User.findOne(query, { _id: 0, _backupKey: 0 }).lean();
     if (!user) return res.status(401).json({ error: 'Invalid credentials' });
+    if (user.isDeleted || user.accountStatus === 'DELETED') {
+      return res.status(403).json({ error: 'This contractor account has been deleted by administrator.' });
+    }
+    if (user.isFrozen || user.accountStatus === 'FROZEN') {
+      return res.status(403).json({ error: 'This contractor account has been frozen by administrator.' });
+    }
     const token = buildUserToken(user);
     res.json({ ...user, ...(token ? { token } : {}) });
   } catch (error) {
