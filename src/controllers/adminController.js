@@ -272,7 +272,7 @@ async function listRecords(Model, req, { baseQuery = {}, searchFields = [], sort
     const clauses = searchFields.map((field) => ({ [field]: match }));
     const matchingContractors = await User.find({
       role: 'CONTRACTOR',
-      $or: ['name', 'businessName', 'email', 'phone', 'tenantId'].map((field) => ({ [field]: match })),
+      $or: ['name', 'businessName', 'email', 'phone', 'tenantId', 'userType'].map((field) => ({ [field]: match })),
     }).select('tenantId -_id').lean();
     const matchingTenantIds = matchingContractors.map((contractor) => contractor.tenantId).filter(Boolean);
     if (matchingTenantIds.length) clauses.push({ tenantId: { $in: matchingTenantIds } });
@@ -290,7 +290,7 @@ async function listRecords(Model, req, { baseQuery = {}, searchFields = [], sort
   const tenantIds = [...new Set(rawItems.map((item) => String(item.tenantId || 'default').trim()))];
   const contractors = tenantIds.length
     ? await User.find({ role: 'CONTRACTOR', tenantId: { $in: tenantIds } })
-      .select('tenantId name businessName -_id').lean()
+      .select('tenantId name businessName userType -_id').lean()
     : [];
   const contractorByTenant = new Map(contractors.map((contractor) => [String(contractor.tenantId), contractor]));
   let items = rawItems.map(({ _id, ...item }) => {
@@ -300,6 +300,7 @@ async function listRecords(Model, req, { baseQuery = {}, searchFields = [], sort
       recordKey: String(_id),
       contractorName: item.contractorName || contractor?.name || '',
       contractorBusiness: item.contractorBusiness || contractor?.businessName || '',
+      userType: item.userType || contractor?.userType || '',
     };
   });
 
