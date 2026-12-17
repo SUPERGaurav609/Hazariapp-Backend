@@ -55,13 +55,13 @@ exports.syncAttendance = async (req, res) => {
     const data = req.body;
     const tenantId = String(data.tenantId || '').trim();
     const workerId = Number(data.workerId);
-    const siteId = Number(data.siteId);
+    const siteId = data.siteId == null || data.siteId === '' ? 0 : Number(data.siteId);
     const date = String(data.date || '').trim();
     const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(`${date}T00:00:00.000Z`) : null;
     if (!tenantId || !Number.isInteger(workerId) || workerId <= 0 ||
-        !Number.isInteger(siteId) || siteId <= 0 || !parsedDate ||
+        !Number.isInteger(siteId) || siteId < 0 || !parsedDate ||
         Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
-      return res.status(400).json({ error: 'Valid tenantId, workerId, siteId and YYYY-MM-DD date required' });
+      return res.status(400).json({ error: 'Valid tenantId, workerId, siteId (>= 0) and YYYY-MM-DD date required' });
     }
     if (!hasTenantAccess(req.auth, { tenantId, ownerUid: data.ownerUid })) {
       return res.status(403).json({ error: 'Access denied for this tenant' });
