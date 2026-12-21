@@ -17,6 +17,8 @@ router.get('/', async (_req, res) => {
 });
 
 router.post('/verify-purchase', requireAppAuth, requireContractorOrAdmin, billingController.verifyPurchase);
+router.post('/razorpay/create-order', requireAppAuth, requireContractorOrAdmin, billingController.createRazorpayOrder);
+router.post('/razorpay/verify', requireAppAuth, requireContractorOrAdmin, billingController.verifyRazorpayPayment);
 
 module.exports = router;
 

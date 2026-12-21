@@ -175,15 +175,41 @@ exports.listAdMobEntries = async (_req, res) => {
     const items = await AdMobEntry.find({}).sort({ date: -1, createdAt: -1 }).limit(180).lean();
     const totals = items.reduce(
       (acc, row) => {
-        acc.totalEarned += Number(row.earnedAmountInr || 0);
-        acc.totalImpressions += Number(row.impressions || 0);
-        acc.totalClicks += Number(row.clicks || 0);
+        const earned = Number(row.earnedAmountInr || 0);
+        const imps = Number(row.impressions || 0);
+        const clks = Number(row.clicks || 0);
+        acc.totalEarned += earned;
+        acc.totalImpressions += imps;
+        acc.totalClicks += clks;
         if (row.placement === 'WORKER_PORTAL') {
-          acc.workerPortalEarned += Number(row.earnedAmountInr || 0);
+          acc.workerPortalEarned += earned;
+          acc.workerPortalImpressions += imps;
+          acc.workerPortalClicks += clks;
+          acc.workerPortalCount += 1;
+        } else if (row.placement === 'CONTRACTOR_BANNER' || row.placement === 'INTERSTITIAL') {
+          acc.contractorPortalEarned += earned;
+          acc.contractorPortalImpressions += imps;
+          acc.contractorPortalClicks += clks;
+          acc.contractorPortalCount += 1;
+        } else {
+          acc.combinedEarned += earned;
         }
         return acc;
       },
-      { totalEarned: 0, totalImpressions: 0, totalClicks: 0, workerPortalEarned: 0 },
+      {
+        totalEarned: 0,
+        totalImpressions: 0,
+        totalClicks: 0,
+        workerPortalEarned: 0,
+        workerPortalImpressions: 0,
+        workerPortalClicks: 0,
+        workerPortalCount: 0,
+        contractorPortalEarned: 0,
+        contractorPortalImpressions: 0,
+        contractorPortalClicks: 0,
+        contractorPortalCount: 0,
+        combinedEarned: 0,
+      },
     );
 
     res.json({

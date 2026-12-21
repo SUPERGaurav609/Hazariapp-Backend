@@ -1,6 +1,14 @@
 const User = require('../models/User');
+const { Plan, ensureDefaultPlans } = require('../models/Plan');
 const { hasTenantAccess } = require('../middleware/requireAppAuth');
 const { verifyPlaySubscription } = require('../utils/googlePlayVerifier');
+const {
+  getRazorpayCredentials,
+  isRazorpayConfigured,
+  createRazorpayOrder,
+  verifyRazorpaySignature,
+  fetchRazorpayPayment,
+} = require('../utils/razorpayHelper');
 
 function resolvePlanFromProductId(productId) {
   const lower = String(productId || '').trim().toLowerCase().replace(/[-\s]/g, '_');
@@ -105,6 +113,164 @@ exports.verifyPurchase = async (req, res) => {
       subscriptionPlan: planCode,
       subscriptionBilling: normalizedBilling,
       subscriptionExpiry: expiryMs,
+    });
+  } catch (error) {
+    return res.status(500).json({ verified: false, error: error.message });
+  }
+};
+
+exports.createRazorpayOrder = async (req, res) => {
+  try {
+    if (!isRazorpayConfigured()) {
+      return res.status(503).json({ error: 'Razorpay credentials are not configured on server' });
+    }
+    const { tenantId, planId, billing = 'MONTHLY' } = req.body || {};
+    if (!tenantId || !planId) {
+      return res.status(400).json({ error: 'tenantId and planId are required' });
+    }
+    if (!hasTenantAccess(req.auth, { tenantId })) {
+      return res.status(403).json({ error: 'Access denied for this tenant' });
+    }
+
+    const normalizedPlanId = String(planId).trim().toUpperCase();
+    const normalizedBilling = String(billing || 'MONTHLY').trim().toUpperCase() === 'ANNUAL'
+      ? 'ANNUAL'
+      : 'MONTHLY';
+
+    if (normalizedPlanId === 'FREE') {
+      return res.status(400).json({ error: 'Free plan does not require payment' });
+    }
+
+    await ensureDefaultPlans();
+    const plan = await Plan.findOne({ id: normalizedPlanId, isActive: true }).lean();
+    if (!plan) {
+      return res.status(404).json({ error: `Subscription plan not found: ${normalizedPlanId}` });
+    }
+
+    const amountRupees = normalizedBilling === 'ANNUAL'
+      ? Number(plan.annualPrice || 0)
+      : Number(plan.monthlyPrice || 0);
+    if (!Number.isFinite(amountRupees) || amountRupees <= 0) {
+      return res.status(400).json({ error: 'Invalid plan price for Razorpay checkout' });
+    }
+
+    const receipt = `mh_${String(tenantId).slice(-12)}_${Date.now().toString(36)}`;
+    const order = await createRazorpayOrder({
+      amountPaise: Math.round(amountRupees * 100),
+      currency: 'INR',
+      receipt,
+      notes: {
+        tenantId: String(tenantId),
+        planId: normalizedPlanId,
+        billing: normalizedBilling,
+      },
+    });
+
+    const { keyId } = getRazorpayCredentials();
+    return res.json({
+      success: true,
+      keyId,
+      orderId: order.id,
+      amount: order.amount,
+      currency: order.currency || 'INR',
+      planId: normalizedPlanId,
+      billing: normalizedBilling,
+      planTitle: plan.title || normalizedPlanId,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+};
+
+exports.verifyRazorpayPayment = async (req, res) => {
+  try {
+    if (!isRazorpayConfigured()) {
+      return res.status(503).json({ verified: false, error: 'Razorpay credentials are not configured on server' });
+    }
+    const {
+      tenantId,
+      planId,
+      billing = 'MONTHLY',
+      razorpay_order_id: orderId,
+      razorpay_payment_id: paymentId,
+      razorpay_signature: signature,
+    } = req.body || {};
+
+    if (!tenantId || !planId || !orderId || !paymentId || !signature) {
+      return res.status(400).json({
+        verified: false,
+        error: 'tenantId, planId, razorpay_order_id, razorpay_payment_id, and razorpay_signature are required',
+      });
+    }
+    if (!hasTenantAccess(req.auth, { tenantId })) {
+      return res.status(403).json({ verified: false, error: 'Access denied for this tenant' });
+    }
+
+    const cleanOrderId = String(orderId).trim();
+    const cleanPaymentId = String(paymentId).trim();
+    const cleanSignature = String(signature).trim();
+
+    if (!verifyRazorpaySignature({ orderId: cleanOrderId, paymentId: cleanPaymentId, signature: cleanSignature })) {
+      return res.status(400).json({ verified: false, error: 'Invalid Razorpay payment signature' });
+    }
+
+    const tokenOwner = await User.findOne({
+      role: 'CONTRACTOR',
+      subscriptionPurchaseToken: cleanPaymentId,
+      tenantId: { $ne: tenantId },
+    }).select({ tenantId: 1 }).lean();
+
+    if (tokenOwner) {
+      return res.status(409).json({
+        verified: false,
+        error: 'This payment is already linked to another account',
+      });
+    }
+
+    const payment = await fetchRazorpayPayment(cleanPaymentId);
+    const validStatus = payment?.status === 'captured' || payment?.status === 'authorized';
+    if (!validStatus || payment?.order_id !== cleanOrderId) {
+      return res.status(400).json({
+        verified: false,
+        error: 'Razorpay payment could not be confirmed for this order',
+      });
+    }
+
+    const normalizedPlanId = String(planId).trim().toUpperCase();
+    const normalizedBilling = String(billing || 'MONTHLY').trim().toUpperCase() === 'ANNUAL'
+      ? 'ANNUAL'
+      : 'MONTHLY';
+    const now = Date.now();
+    const durationMs = normalizedBilling === 'ANNUAL'
+      ? 365 * 24 * 60 * 60 * 1000
+      : 30 * 24 * 60 * 60 * 1000;
+    const expiryMs = now + durationMs;
+
+    const updateResult = await User.updateOne(
+      { tenantId, role: 'CONTRACTOR' },
+      {
+        $set: {
+          subscriptionPlan: normalizedPlanId,
+          subscriptionBilling: normalizedBilling,
+          subscriptionExpiry: expiryMs,
+          subscriptionPurchaseToken: cleanPaymentId,
+          updatedAt: now,
+        },
+      },
+    );
+    if (updateResult.matchedCount === 0) {
+      return res.status(404).json({
+        verified: false,
+        error: 'No contractor account was found for this subscription',
+      });
+    }
+
+    return res.json({
+      verified: true,
+      subscriptionPlan: normalizedPlanId,
+      subscriptionBilling: normalizedBilling,
+      subscriptionExpiry: expiryMs,
+      paymentId: cleanPaymentId,
     });
   } catch (error) {
     return res.status(500).json({ verified: false, error: error.message });
