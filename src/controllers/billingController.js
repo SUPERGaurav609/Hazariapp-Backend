@@ -1,5 +1,6 @@
 const User = require('../models/User');
 const { Plan, ensureDefaultPlans } = require('../models/Plan');
+const SubscriptionPayment = require('../models/SubscriptionPayment');
 const { hasTenantAccess } = require('../middleware/requireAppAuth');
 const { verifyPlaySubscription } = require('../utils/googlePlayVerifier');
 const {
@@ -107,6 +108,41 @@ exports.verifyPurchase = async (req, res) => {
         error: 'No contractor account was found for this subscription',
       });
     }
+
+    const contractor = await User.findOne({ tenantId, role: 'CONTRACTOR' })
+      .select('name businessName phone email')
+      .lean();
+    await ensureDefaultPlans();
+    const planDoc = await Plan.findOne({ id: normalizedPlanId }).select('title monthlyPrice annualPrice').lean();
+    const paidAmount = Number(payment.amount || 0) > 0
+      ? Number(payment.amount) / 100
+      : (normalizedBilling === 'ANNUAL' ? Number(planDoc?.annualPrice || 0) : Number(planDoc?.monthlyPrice || 0));
+
+    await SubscriptionPayment.findOneAndUpdate(
+      { paymentId: cleanPaymentId },
+      {
+        $set: {
+          tenantId,
+          contractorName: contractor?.name || '',
+          businessName: contractor?.businessName || '',
+          phone: contractor?.phone || '',
+          email: contractor?.email || '',
+          planId: normalizedPlanId,
+          planTitle: planDoc?.title || normalizedPlanId,
+          billing: normalizedBilling,
+          amount: paidAmount,
+          currency: payment.currency || 'INR',
+          orderId: cleanOrderId,
+          paymentId: cleanPaymentId,
+          gateway: 'RAZORPAY',
+          method: payment.method || '',
+          status: 'PAID',
+          paidAt: now,
+          expiryAt: expiryMs,
+        },
+      },
+      { upsert: true, new: true }
+    );
 
     return res.json({
       verified: true,
@@ -264,6 +300,41 @@ exports.verifyRazorpayPayment = async (req, res) => {
         error: 'No contractor account was found for this subscription',
       });
     }
+
+    const contractor = await User.findOne({ tenantId, role: 'CONTRACTOR' })
+      .select('name businessName phone email')
+      .lean();
+    await ensureDefaultPlans();
+    const planDoc = await Plan.findOne({ id: normalizedPlanId }).select('title monthlyPrice annualPrice').lean();
+    const paidAmount = Number(payment.amount || 0) > 0
+      ? Number(payment.amount) / 100
+      : (normalizedBilling === 'ANNUAL' ? Number(planDoc?.annualPrice || 0) : Number(planDoc?.monthlyPrice || 0));
+
+    await SubscriptionPayment.findOneAndUpdate(
+      { paymentId: cleanPaymentId },
+      {
+        $set: {
+          tenantId,
+          contractorName: contractor?.name || '',
+          businessName: contractor?.businessName || '',
+          phone: contractor?.phone || '',
+          email: contractor?.email || '',
+          planId: normalizedPlanId,
+          planTitle: planDoc?.title || normalizedPlanId,
+          billing: normalizedBilling,
+          amount: paidAmount,
+          currency: payment.currency || 'INR',
+          orderId: cleanOrderId,
+          paymentId: cleanPaymentId,
+          gateway: 'RAZORPAY',
+          method: payment.method || '',
+          status: 'PAID',
+          paidAt: now,
+          expiryAt: expiryMs,
+        },
+      },
+      { upsert: true, new: true }
+    );
 
     return res.json({
       verified: true,

@@ -5,6 +5,7 @@ const Site = require('../models/Site');
 const Attendance = require('../models/Attendance');
 const Advance = require('../models/Advance');
 const { Plan, ensureDefaultPlans } = require('../models/Plan');
+const SubscriptionPayment = require('../models/SubscriptionPayment');
 const Notification = require('../models/Notification');
 const AdMobEntry = require('../models/AdMobEntry');
 const PlayStoreConfig = require('../models/PlayStoreConfig');
@@ -106,6 +107,16 @@ exports.getSubscribersSummary = async (req, res) => {
       const expiry = Number(u.subscriptionExpiry || 0);
       const isPaid = planId !== 'FREE';
       const isExpired = isPaid && expiry > 0 && expiry < now;
+      const paymentId = String(u.subscriptionPurchaseToken || '').trim();
+      const paymentSource = !isPaid
+        ? 'FREE'
+        : paymentId.startsWith('pay_')
+          ? 'RAZORPAY'
+          : paymentId
+            ? 'GOOGLE_PLAY'
+            : 'ADMIN';
+      const location = [u.district, u.state, u.country].filter(Boolean).join(', ');
+      const accountStatus = u.isDeleted ? 'DELETED' : (u.isFrozen ? 'FROZEN' : 'ACTIVE');
 
       if (!breakdownMap[planId]) {
         breakdownMap[planId] = {
@@ -134,9 +145,13 @@ exports.getSubscribersSummary = async (req, res) => {
         businessName: u.businessName,
         phone: u.phone,
         email: u.email,
+        location,
+        accountStatus,
         subscriptionPlan: planId,
         subscriptionBilling: billing,
         subscriptionExpiry: expiry,
+        paymentId,
+        paymentSource,
         amount,
         isPaid,
         status: !isPaid ? 'FREE' : (isExpired ? 'EXPIRED' : 'ACTIVE'),
@@ -147,11 +162,14 @@ exports.getSubscribersSummary = async (req, res) => {
       if (planFilter === 'PAID' && !item.isPaid) return false;
       if (planFilter && planFilter !== 'PAID' && item.subscriptionPlan !== planFilter) return false;
       if (q) {
-        const hay = `${item.name} ${item.businessName} ${item.phone} ${item.email} ${item.tenantId}`.toLowerCase();
+        const hay = `${item.name} ${item.businessName} ${item.phone} ${item.email} ${item.tenantId} ${item.paymentId} ${item.location}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
+
+    const payments = await SubscriptionPayment.find({}).sort({ paidAt: -1 }).limit(100).lean();
+    const razorpayRevenue = payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
 
     res.json({
       summary: {
@@ -160,9 +178,12 @@ exports.getSubscribersSummary = async (req, res) => {
         activePaidSubscribers: activePaidCount,
         freeUsers: contractors.length - paidCount,
         totalRevenue,
+        razorpayRevenue,
+        paymentTransactionsCount: payments.length,
       },
       planBreakdown: Object.values(breakdownMap),
       items: filtered,
+      payments: payments.map((p) => ({ ...p, id: String(p._id), _id: undefined, __v: undefined })),
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
