@@ -225,12 +225,12 @@ exports.syncWorker = async (req, res) => {
     const remoteId = Number(data.id);
     const cleanPhone = phone10(data.cleanPhone || data.phone);
     const previousPhone = phone10(data.previousPhone);
+    const previousName = String(data.previousName || '').trim();
+    const isUpdate = data.isUpdate === true;
     const identity = { tenantId: data.tenantId, id: remoteId };
-    let existing = cleanPhone
-      ? await Worker.findOne({ ...identity, cleanPhone })
-      : await Worker.findOne({ ...identity, name: data.name });
 
-    if (!existing && previousPhone) {
+    let existing = null;
+    if (previousPhone) {
       existing = await Worker.findOne({ ...identity, cleanPhone: previousPhone });
       if (!existing) {
         const candidates = await Worker.find({ tenantId: data.tenantId });
@@ -238,6 +238,23 @@ exports.syncWorker = async (req, res) => {
           (worker) => phone10(worker.cleanPhone || worker.phone) === previousPhone,
         );
       }
+    }
+    if (!existing && previousName) {
+      existing = await Worker.findOne({ ...identity, name: previousName });
+      if (!existing) {
+        const candidates = await Worker.find({ ...identity });
+        existing = candidates.find(
+          (worker) => String(worker.name || '').trim().toLowerCase() === previousName.toLowerCase(),
+        );
+      }
+    }
+    if (!existing && isUpdate) {
+      existing = await Worker.findOne(identity);
+    }
+    if (!existing) {
+      existing = cleanPhone
+        ? await Worker.findOne({ ...identity, cleanPhone })
+        : await Worker.findOne({ ...identity, name: data.name });
     }
     if (!existing && cleanPhone) {
       const candidates = await Worker.find({ tenantId: data.tenantId });
@@ -248,6 +265,8 @@ exports.syncWorker = async (req, res) => {
 
     const update = { ...data, cleanPhone, updatedAt: Date.now() };
     delete update.previousPhone;
+    delete update.previousName;
+    delete update.isUpdate;
     delete update._backupKey;
     if (existing) {
       delete update.id;
