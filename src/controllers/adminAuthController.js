@@ -2,6 +2,11 @@
 const { hashPassword, verifyPassword, signAdminToken } = require('../utils/adminAuth');
 const { invalidateCache } = require('./adminController');
 
+function cleanMobile10(val) {
+  const digits = String(val || '').replace(/\D/g, '');
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
 exports.login = async (req, res) => {
   try {
     const { email, password } = req.body || {};
@@ -19,7 +24,7 @@ exports.login = async (req, res) => {
     await admin.save();
     res.json({
       token: signAdminToken(admin._id, admin.email, secret, admin.tokenVersion),
-      admin: { email: admin.email, displayName: admin.displayName, role: 'ADMIN' },
+      admin: { email: admin.email, displayName: admin.displayName, phone: admin.phone || '', role: 'ADMIN' },
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -28,9 +33,9 @@ exports.login = async (req, res) => {
 
 exports.profile = async (req, res) => {
   try {
-    const admin = await Admin.findById(req.admin.sub).select('email displayName isActive createdAt lastLoginAt').lean();
+    const admin = await Admin.findById(req.admin.sub).select('email displayName phone isActive createdAt lastLoginAt').lean();
     if (!admin?.isActive) return res.status(401).json({ error: 'Admin account is unavailable' });
-    res.json({ admin: { email: admin.email, displayName: admin.displayName, role: 'ADMIN', createdAt: admin.createdAt, lastLoginAt: admin.lastLoginAt } });
+    res.json({ admin: { email: admin.email, displayName: admin.displayName, phone: admin.phone || '', role: 'ADMIN', createdAt: admin.createdAt, lastLoginAt: admin.lastLoginAt } });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -40,31 +45,37 @@ exports.updateProfile = async (req, res) => {
   try {
     const displayName = String(req.body?.displayName || '').trim();
     const email = String(req.body?.email || '').trim().toLowerCase();
-    const currentPassword = String(req.body?.currentPassword || '');
+    const rawPhone = String(req.body?.phone || '').trim();
+    const cleanPhone = cleanMobile10(rawPhone);
     if (displayName.length < 2 || displayName.length > 80) {
       return res.status(400).json({ error: 'Name must be between 2 and 80 characters' });
     }
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ error: 'Enter a valid email address' });
     }
-    if (!currentPassword) return res.status(400).json({ error: 'Current password is required to save profile changes' });
-
-    const admin = await Admin.findById(req.admin.sub).select('+passwordHash');
-    if (!admin?.isActive) return res.status(401).json({ error: 'Admin account is unavailable' });
-    if (!(await verifyPassword(currentPassword, admin.passwordHash))) {
-      return res.status(400).json({ error: 'Current password is incorrect' });
+    if (rawPhone && cleanPhone.length !== 10) {
+      return res.status(400).json({ error: 'Enter a valid 10-digit mobile number' });
     }
+
+    const admin = await Admin.findById(req.admin.sub);
+    if (!admin?.isActive) return res.status(401).json({ error: 'Admin account is unavailable' });
     const emailOwner = await Admin.findOne({ email, _id: { $ne: admin._id } }).select('_id').lean();
     if (emailOwner) return res.status(409).json({ error: 'That email is already used by another admin' });
+    if (cleanPhone) {
+      const phoneOwner = await Admin.findOne({ cleanPhone, _id: { $ne: admin._id } }).select('_id').lean();
+      if (phoneOwner) return res.status(409).json({ error: 'That mobile number is already used by another admin' });
+    }
 
     admin.displayName = displayName;
     admin.email = email;
+    admin.phone = cleanPhone || '';
+    admin.cleanPhone = cleanPhone || '';
     admin.updatedAt = Date.now();
     await admin.save();
     invalidateCache();
     res.json({
       token: signAdminToken(admin._id, admin.email, process.env.ADMIN_JWT_SECRET, admin.tokenVersion),
-      admin: { email: admin.email, displayName: admin.displayName, role: 'ADMIN', createdAt: admin.createdAt, lastLoginAt: admin.lastLoginAt },
+      admin: { email: admin.email, displayName: admin.displayName, phone: admin.phone || '', role: 'ADMIN', createdAt: admin.createdAt, lastLoginAt: admin.lastLoginAt },
     });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ error: 'That email is already used by another admin' });
@@ -101,6 +112,43 @@ exports.changePassword = async (req, res) => {
     res.json({
       token: signAdminToken(admin._id, admin.email, secret, admin.tokenVersion),
       admin: { email: admin.email, displayName: admin.displayName, role: 'ADMIN', createdAt: admin.createdAt, lastLoginAt: admin.lastLoginAt },
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+exports.forgotPassword = async (req, res) => {
+  try {
+    const cleanPhone = cleanMobile10(req.body?.mobileNumber || req.body?.phone);
+    const cleanOtp = String(req.body?.otp || '').trim();
+    const newPassword = String(req.body?.newPassword || '');
+    const expectedOtp = String(process.env.ADMIN_RESET_OTP || '1234').trim();
+
+    if (cleanPhone.length !== 10) {
+      return res.status(400).json({ error: 'Enter a valid 10-digit registered mobile number' });
+    }
+    if (cleanOtp !== expectedOtp) {
+      return res.status(400).json({ error: `Invalid OTP. Please enter ${expectedOtp}.` });
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      return res.status(400).json({ error: 'New password must be between 8 and 128 characters' });
+    }
+
+    const admin = await Admin.findOne({ cleanPhone, isActive: true }).select('+passwordHash');
+    if (!admin) {
+      return res.status(404).json({ error: 'No active admin account is registered with this mobile number' });
+    }
+
+    admin.passwordHash = await hashPassword(newPassword);
+    admin.tokenVersion = Number(admin.tokenVersion || 0) + 1;
+    admin.updatedAt = Date.now();
+    await admin.save();
+
+    res.json({
+      success: true,
+      email: admin.email,
+      message: 'Admin password reset successfully. You can now sign in.',
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
