@@ -5,6 +5,8 @@ const AdminSchema = new Schema({
   displayName: { type: String, default: 'System Admin' },
   phone: { type: String, default: '', trim: true },
   cleanPhone: { type: String, default: '', trim: true },
+  resetOtp: { type: String, default: '', select: false },
+  resetOtpExpiresAt: { type: Number, default: 0, select: false },
   passwordHash: { type: String, required: true, select: false },
   isActive: { type: Boolean, default: true },
   tokenVersion: { type: Number, default: 0 },

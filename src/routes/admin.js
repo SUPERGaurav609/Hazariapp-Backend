@@ -5,6 +5,7 @@ const extrasController = require('../controllers/adminExtrasController');
 const requireAdmin = require('../middleware/requireAdmin');
 
 router.post('/auth/login', authController.login);
+router.post('/auth/send-otp', authController.sendResetOtp);
 router.post('/auth/forgot-password', authController.forgotPassword);
 router.use(requireAdmin);
 router.get('/profile', authController.profile);

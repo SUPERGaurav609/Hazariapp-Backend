@@ -118,29 +118,61 @@ exports.changePassword = async (req, res) => {
   }
 };
 
+exports.sendResetOtp = async (req, res) => {
+  try {
+    const cleanPhone = cleanMobile10(req.body?.mobileNumber || req.body?.phone);
+    if (cleanPhone.length !== 10) {
+      return res.status(400).json({ error: 'Enter a valid 10-digit registered mobile number' });
+    }
+    const admin = await Admin.findOne({ cleanPhone, isActive: true });
+    if (!admin) {
+      return res.status(404).json({ error: 'No active admin account is registered with this mobile number' });
+    }
+
+    const fixedOtp = String(process.env.ADMIN_RESET_OTP || '1234').trim();
+    admin.resetOtp = fixedOtp;
+    admin.resetOtpExpiresAt = Date.now() + 10 * 60 * 1000;
+    await admin.save();
+
+    res.json({
+      success: true,
+      message: `OTP sent to ******${cleanPhone.slice(-4)} (Default OTP: ${fixedOtp})`,
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
 exports.forgotPassword = async (req, res) => {
   try {
     const cleanPhone = cleanMobile10(req.body?.mobileNumber || req.body?.phone);
     const cleanOtp = String(req.body?.otp || '').trim();
     const newPassword = String(req.body?.newPassword || '');
-    const expectedOtp = String(process.env.ADMIN_RESET_OTP || '1234').trim();
 
     if (cleanPhone.length !== 10) {
       return res.status(400).json({ error: 'Enter a valid 10-digit registered mobile number' });
     }
-    if (cleanOtp !== expectedOtp) {
-      return res.status(400).json({ error: `Invalid OTP. Please enter ${expectedOtp}.` });
+    if (!cleanOtp) {
+      return res.status(400).json({ error: 'Verification OTP is required' });
     }
     if (newPassword.length < 8 || newPassword.length > 128) {
       return res.status(400).json({ error: 'New password must be between 8 and 128 characters' });
     }
 
-    const admin = await Admin.findOne({ cleanPhone, isActive: true }).select('+passwordHash');
+    const admin = await Admin.findOne({ cleanPhone, isActive: true }).select('+passwordHash +resetOtp +resetOtpExpiresAt');
     if (!admin) {
       return res.status(404).json({ error: 'No active admin account is registered with this mobile number' });
     }
+    if (!admin.resetOtp || !admin.resetOtpExpiresAt || admin.resetOtpExpiresAt < Date.now()) {
+      return res.status(400).json({ error: 'Please click Send OTP first (or OTP expired)' });
+    }
+    if (admin.resetOtp !== cleanOtp) {
+      return res.status(400).json({ error: 'Invalid OTP. Please check and try again.' });
+    }
 
     admin.passwordHash = await hashPassword(newPassword);
+    admin.resetOtp = '';
+    admin.resetOtpExpiresAt = 0;
     admin.tokenVersion = Number(admin.tokenVersion || 0) + 1;
     admin.updatedAt = Date.now();
     await admin.save();
