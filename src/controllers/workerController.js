@@ -310,7 +310,7 @@ exports.restoreWorker = async (req, res) => {
     }
     const query = { id: Number(req.params.id), tenantId };
     if (cleanPhone) query.cleanPhone = phone10(cleanPhone);
-    await Worker.updateMany(query, { $set: { isDeleted: false, updatedAt: Date.now() } });
+    await Worker.updateMany(query, { $set: { isDeleted: false, leftDate: '', updatedAt: Date.now() } });
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: error.message });
